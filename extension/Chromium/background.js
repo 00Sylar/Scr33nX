@@ -89,7 +89,8 @@ function findModel(data, info) {
 // the state of the model page in that tab. Non-model tabs fall back to global.
 
 async function updateGlobalBadge(data) {
-  const n = data ? data.recording : 0;
+  // Normal recordings + browser recordings that are saving (not paused).
+  const n = data ? (data.recording || 0) + (data.brec_recording || 0) : 0;
   try {
     await chrome.action.setBadgeBackgroundColor({ color: '#d32f2f' });
     await chrome.action.setBadgeText({ text: n > 0 ? String(n) : '' });
@@ -106,7 +107,10 @@ async function updateTabBadge(tabId, url, data) {
       return;
     }
     let text, color, state;
-    if (m.status === 'recording')      { text = 'REC'; color = '#d32f2f'; state = 'recording'; }
+    if (m.brec === 'rec')              { text = 'BREC'; color = '#d32f2f'; state = 'browser recording'; }
+    else if (m.brec === 'paused')      { text = 'BREC'; color = '#ef8f00'; state = 'browser recording paused'; }
+    else if (m.brec === 'wait')        { text = 'BR…'; color = '#8e3a3a'; state = 'browser recording window loading'; }
+    else if (m.status === 'recording') { text = 'REC'; color = '#d32f2f'; state = 'recording'; }
     else if (m.linked_recording)       { text = 'REC'; color = '#ff8f00';
       state = `recording on ${m.linked_recording.site} as ${m.linked_recording.name}`; }
     else if (m.status === 'online')    { text = 'ON';  color = '#2e7d32'; state = 'online'; }

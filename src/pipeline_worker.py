@@ -37,6 +37,10 @@ class PipelineConfig:
     phone: str = ""
     chat_id: int = 0
     topic_id: int = 0
+    # "fixed" = every upload goes to topic_id; "per_model" = one forum topic
+    # per model, created on first upload and remembered in topics_file.
+    topic_mode: str = "fixed"
+    topics_file: str = ""           # JSON map "chat_id:model" -> forum topic id
     watch_folder: str = ""          # where .ts files are written
     output_folder: str = ""         # where converted .mp4 files live before upload
     tdlib_dir: str = ""             # holds clientN/ subfolders (tdlib db)
@@ -84,6 +88,8 @@ class PipelineWorker:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._clients: list = []
         self._has_uploaders = False   # True once a TDLib client has connected
+        self._topics: Optional[dict] = None   # per-model topic map (lazy-loaded)
+        self._topic_lock: Optional[asyncio.Lock] = None
 
     # ── Public control ───────────────────────────────────────────────────────
 
@@ -383,8 +389,16 @@ class PipelineWorker:
                 self.on_progress(_k, _n, pct, _st["speed"])
 
             caption = _extract_model(name)
+            topic_key = None
             try:
-                await td.send_video(path, caption=caption, progress_cb=_cb)
+                if self.cfg.topic_mode == "per_model":
+                    model = _model_name(name)
+                    topic_key = f"{self.cfg.chat_id}:{model.lower()}"
+                    topic = await self._topic_for(td, model, topic_key)
+                else:
+                    topic = self.cfg.topic_id
+                await td.send_video(path, caption=caption, progress_cb=_cb,
+                                    topic_id=topic)
                 self._ul_done += file_size
                 self._mark_uploaded(name)
                 await self._discard_uploaded(slot, path, name)
@@ -393,6 +407,10 @@ class PipelineWorker:
                 self.on_progress(kind, "", 100.0, 0.0)   # empty name → "idle"
                 self.on_log(f"[upload #{slot}] ✓ {name}")
             except Exception as e:
+                # Topic deleted/closed in Telegram -> forget it so the retry
+                # creates a fresh one for this model.
+                if topic_key and re.search(r"topic|thread", str(e), re.I):
+                    self._forget_topic(topic_key)
                 n = attempts.get(name, 0) + 1
                 attempts[name] = n
                 if n < 3:
@@ -502,6 +520,61 @@ class PipelineWorker:
                         f"delete ({last}) or move it ({e}) — it will stay "
                         f"in the converted folder and be skipped.")
 
+    # ── Per-model topics ─────────────────────────────────────────────────────
+
+    def _load_topics(self) -> dict:
+        if self._topics is None:
+            self._topics = {}
+            p = self.cfg.topics_file
+            if p and os.path.exists(p):
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, dict):
+                        self._topics = {str(k): int(v) for k, v in data.items()}
+                except Exception as e:
+                    self.on_log(f"[topics] couldn't read {p}: {e}")
+        return self._topics
+
+    def _save_topics(self):
+        p = self.cfg.topics_file
+        if not p:
+            return
+        try:
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._topics or {}, f, indent=1, sort_keys=True)
+            os.replace(tmp, p)
+        except Exception as e:
+            self.on_log(f"[topics] couldn't save {p}: {e}")
+
+    def _forget_topic(self, key: str):
+        topics = self._load_topics()
+        if topics.pop(key, None) is not None:
+            self._save_topics()
+            self.on_log(f"[topics] {key.split(':', 1)[-1]}: topic no longer "
+                        f"usable — a new one will be created.")
+
+    async def _topic_for(self, td, model: str, key: str) -> int:
+        """Forum topic id for `model`: remembered -> existing topic with the
+        same name -> newly created. One lock for all upload slots so two parts
+        of the same model can never create duplicate topics."""
+        if self._topic_lock is None:
+            self._topic_lock = asyncio.Lock()
+        async with self._topic_lock:
+            topics = self._load_topics()
+            if key in topics:
+                return topics[key]
+            tid = await td.find_forum_topic(model)
+            if tid:
+                self.on_log(f"[topics] {model}: using existing topic #{tid}")
+            else:
+                tid = await td.create_forum_topic(model)
+                self.on_log(f"[topics] {model}: created topic #{tid}")
+            topics[key] = tid
+            self._save_topics()
+            return tid
+
     def _load_uploaded(self) -> set:
         p = self.cfg.uploaded_log
         if p and os.path.exists(p):
@@ -565,7 +638,8 @@ def _start_global_recv_once(tdjson) -> bool:
 _CAPTION_SITE = {"CB": "CB", "ST": "SC", "CS": "CS", "MFC": "MFC"}
 
 
-def _extract_model(filename: str) -> str:
+def _split_name(filename: str):
+    """(model, site_tag) parsed from a recording/part filename."""
     base = re.sub(r'[_-]part\d+$', '',
                    os.path.splitext(filename)[0], flags=re.IGNORECASE)
     site = ""
@@ -574,12 +648,32 @@ def _extract_model(filename: str) -> str:
         site = _CAPTION_SITE.get(m.group(2).upper(), "")
     else:
         m = re.match(r'^(.+?)-\d{4}_', base)
-    name = (m.group(1) if m else base).strip('_')
+    return (m.group(1) if m else base).strip('_'), site
+
+
+def _model_name(filename: str) -> str:
+    """Topic name for a file in per-model mode."""
+    return _split_name(filename)[0] or "unknown"
+
+
+def _extract_model(filename: str) -> str:
+    name, site = _split_name(filename)
     tag = re.sub(r'[^a-zA-Z0-9_]', '', name)
     caption = f"#{tag}"
     if site:
         caption += f" #{site}"
     return caption
+
+
+def _topic_num(info: dict) -> int:
+    """Topic id from a forumTopicInfo (newer TDLib: forum_topic_id; older:
+    message_thread_id = topic id << 20)."""
+    v = int(info.get("forum_topic_id") or 0)
+    if not v:
+        v = int(info.get("message_thread_id") or 0)
+        if v >= (1 << 20) and v % (1 << 20) == 0:
+            v >>= 20
+    return v
 
 
 def _is_free(path: str) -> bool:
@@ -810,15 +904,59 @@ class _TDLibClient:
         except Exception as e:
             self._on_log(f"[tdlib] upload speed limit not applied: {e}")
 
+    async def _ensure_chat(self):
+        # TDLib needs the chat in its cache before topic calls.
+        await self._invoke({"@type": "getChat", "chat_id": self._cfg.chat_id})
+
+    async def find_forum_topic(self, name: str) -> int:
+        """Id of an existing topic named `name` (case-insensitive), or 0."""
+        try:
+            await self._ensure_chat()
+            res = await self._invoke({
+                "@type": "getForumTopics", "chat_id": self._cfg.chat_id,
+                "query": name, "offset_date": 0, "offset_message_id": 0,
+                "offset_forum_topic_id": 0, "limit": 50})
+        except Exception:
+            return 0
+        for t in res.get("topics") or []:
+            info = t.get("info") or {}
+            if (info.get("name") or "").strip().lower() == name.lower():
+                return _topic_num(info)
+        return 0
+
+    async def create_forum_topic(self, name: str) -> int:
+        await self._ensure_chat()
+        res = await self._invoke({
+            "@type": "createForumTopic", "chat_id": self._cfg.chat_id,
+            "name": name[:128], "is_name_implicit": False,
+            "icon": {"@type": "forumTopicIcon", "color": 0x6FB9F0,
+                     "custom_emoji_id": "0"}})
+        if res.get("@type") == "error":
+            raise Exception(f"couldn't create topic '{name}' — "
+                            f"{res.get('message')} (the group needs Topics "
+                            f"enabled and this account needs 'Manage topics')")
+        tid = _topic_num(res)
+        if not tid:
+            raise Exception(f"couldn't create topic '{name}' — no id returned")
+        return tid
+
     async def send_video(self, file_path: str, caption: str = "",
-                          progress_cb=None):
+                          progress_cb=None, topic_id: Optional[int] = None):
         abs_path = os.path.abspath(file_path).replace("\\", "/")
         file_size = os.path.getsize(file_path)
+        raw = self._cfg.topic_id if topic_id is None else int(topic_id or 0)
+        tid = raw
+        # Old-style thread ids (topic id << 20, from older TDLib builds) still
+        # work if someone saved one in settings.
+        if tid >= (1 << 20) and tid % (1 << 20) == 0:
+            tid >>= 20
 
-        result = await self._invoke({
+        msg = {
             "@type":             "sendMessage",
             "chat_id":           self._cfg.chat_id,
-            "message_thread_id": self._cfg.topic_id,
+            # Older TDLib reads message_thread_id, newer reads topic_id (below);
+            # each build ignores the field it doesn't know, so send both.
+            "message_thread_id": raw if raw >= (1 << 20) else (tid << 20 if tid > 1 else raw),
             "input_message_content": {
                 "@type":  "inputMessageVideo",
                 "video":  {"@type": "inputFileLocal", "path": abs_path},
@@ -827,7 +965,12 @@ class _TDLibClient:
                 "supports_streaming": True,
                 "duration": 0, "width": 0, "height": 0,
             },
-        })
+        }
+        # Topic 0/1 = no topic / "General" -> plain send to the group.
+        if tid > 1:
+            msg["topic_id"] = {"@type": "messageTopicForum",
+                               "forum_topic_id": tid}
+        result = await self._invoke(msg)
         if result.get("@type") == "error":
             raise Exception(f"TDLib: {result.get('message')}")
 

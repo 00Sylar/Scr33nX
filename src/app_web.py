@@ -34,10 +34,12 @@ import app as classic
 from app import (_ApiHandler, _ApiServer, APP_VERSION, GITHUB_REPO, _API_PORT,
                  QUALITY_OPTIONS, _quality_label, _detect_browsers)
 import audit
+import browser_rec
 import links as model_links
 import recorder as recorder_mod
 import cb_guard
 import cb_relay
+import urllib.parse
 import netproxy
 import ratelimit
 import settings as settings_mod
@@ -207,6 +209,20 @@ class WebCore:
         self._tray = None
         self._closing = False
         self._saved_version = 1          # bumped on saved-list/rank changes
+        # Browser recording (Chaturbate through a real WebView2 window).
+        self.brec_host = None   # --web: hidden window that keeps WebView2 running
+        self.brec = browser_rec.BrowserRecorder(
+            log=lambda m, k="info": self._log_add(m, k),
+            output_dir=lambda: self.recorder.output_dir,
+            ffmpeg=self._brec_ffmpeg,
+            max_size_mb=self._brec_max_mb,
+            dim=getattr(self.settings, "brec_dim", 0),
+            autostart=lambda: self.settings.brec_autostart,
+            quality=lambda: self.settings.brec_quality,
+            minimized=lambda: self.settings.brec_minimized,
+            low_disk=self.recorder.check_low_disk)
+        # Player tiles watch browser recordings through the relay (/b/...).
+        cb_relay.set_local_provider(self.brec.serve)
 
         self._rec_pool = ThreadPoolExecutor(max_workers=self._LAUNCH_POOL_SIZE,
                                             thread_name_prefix="rec-launch")
@@ -224,6 +240,14 @@ class WebCore:
                             "upload2": "Upload 2: idle"}
         self._prompt_evt: Optional[threading.Event] = None
         self._prompt_val = ""
+        self._prompt_label = ""     # pending Telegram prompt, shown by browser clients
+        # Player tiles shared by every open screen (desktop window, PC
+        # browser, phone). Each screen plays its own video; only the list is
+        # shared. In memory: a restart starts with an empty Player.
+        self._player_items: list = []
+        self._player_ver = 0
+        self.web = None             # webserver.WebServer (set in main)
+        self.headless = False       # --web: no desktop window, browser only
         self._last_detail: dict[str, str] = {}
         self._size_cache: dict[str, int] = {}
         self._update_latest = ""
@@ -281,12 +305,21 @@ class WebCore:
 
     def _cb_status(self, key: str, status: ModelStatus, detail: str):
         self._last_detail[key] = detail or ""
+        site, _, name = key.partition(":")
+        brec = getattr(self, "brec", None)    # set later in __init__
+        if brec and site == "chaturbate" and status == ModelStatus.OFFLINE:
+            brec.note_offline(name)
         if (status == ModelStatus.ONLINE and self._monitoring_recorder
                 and self._auto_rec.get(key, False)):
             cfg = self.recorder.models.get(key)
             if not (cfg and cfg.session):
-                site, name = key.split(":", 1)
-                self._launch_recording(name, site)
+                # Chaturbate refuses normal recording now: AUTO opens a
+                # Browser recording window instead (when this PC can).
+                if (brec and site == "chaturbate"
+                        and self._browser_rec_available()):
+                    brec.auto_start(name)
+                else:
+                    self._launch_recording(name, site)
 
     def _cb_log(self, msg: str):
         self._log_add(msg, "info", echo=False)
@@ -345,6 +378,85 @@ class WebCore:
         if kind in ("error", "accent"):
             self._cb_notif("Chaturbate paused" if kind == "error"
                            else "Chaturbate resumed", msg)
+
+    def _browser_rec_start(self, sids):
+        """Open a Browser recording window for each picked model
+        ("saved:<site>:<name>" or "<site>:<name>") that is a Chaturbate
+        model online right now (max browser_rec.MAX_ACTIVE). Used by the
+        UI bridge and the local API (POST /browser_record)."""
+        c = self
+        if c.window is None and c.brec_host is None:
+            # A real Windows service, or no WebView2: nothing can show windows.
+            return {"ok": False, "started": [], "skipped": [],
+                    "message": "Browser recording needs WebView2 and this PC's "
+                               "desktop (not available when Scr33nX runs as a "
+                               "Windows service). Restart Scr33nX to enable it."}
+        names, skipped = [], []
+        for sid in list(sids or []):
+            # Saved ids are "saved:<site>:<name>", Recorder keys "<site>:<name>".
+            k = str(sid)
+            if k.startswith("saved:"):
+                k = k[len("saved:"):]
+            try:
+                site, name = k.split(":", 1)
+            except ValueError:
+                continue
+            if site != "chaturbate":
+                skipped.append(f"{name} (not Chaturbate)")
+                continue
+            cfg = c.recorder.models.get(f"{site}:{name.lower()}")
+            if not cfg or cfg.status not in (ModelStatus.ONLINE, ModelStatus.RECORDING):
+                skipped.append(f"{name} (not online)")
+                continue
+            names.append(name)
+        started, more = c.brec.start(names)
+        skipped += more
+        if started:
+            c._log_add(f"Browser rec: opening {len(started)} room window(s): "
+                       f"{', '.join(started)}", "accent")
+        msg = f"Opening {len(started)} browser recording window(s)."
+        if skipped:
+            msg += f" Skipped: {', '.join(skipped[:6])}" + ("…" if len(skipped) > 6 else "")
+        return {"ok": bool(started), "started": started, "skipped": skipped,
+                "message": msg}
+
+    def _start_browser_or_note(self, keys) -> str:
+        """REC on Chaturbate models: open Browser recording windows for the
+        ones that are online (already-open ones are left alone). Logs what
+        was skipped; returns a short message for a toast."""
+        brec_names = {s.name.lower() for s in self.brec.active()}
+        todo = [k for k in keys if k.split(":", 1)[1].lower() not in brec_names]
+        if not todo:
+            return "Already browser recording."
+        r = self._browser_rec_start(todo)
+        if r.get("skipped"):
+            self._log_add("Browser rec: skipped " + ", ".join(r["skipped"]), "warn")
+        return r.get("message", "")
+
+    def _browser_rec_available(self) -> bool:
+        return self.window is not None or self.brec_host is not None
+
+    def _browser_rec_state(self, name: str):
+        """State of `name`'s latest browser recording, or None."""
+        for st in self.brec.status():
+            if st["name"].lower() == (name or "").lower():
+                return st["state"]
+        return None
+
+    def _brec_max_mb(self):
+        """Browser recording split size: its own setting, or Max File Size."""
+        own = getattr(self.settings, "brec_max_mb", -1)
+        return self.recorder.max_size_mb if own < 0 else own
+
+    def _brec_ffmpeg(self) -> str:
+        """ffmpeg for Browser recording's final remux ('' if none)."""
+        p = getattr(self.recorder, "ffmpeg_path", "") or ""
+        if p:
+            return p
+        try:
+            return recorder_mod.find_ffmpeg()
+        except FileNotFoundError:
+            return ""
 
     def _launch_recording(self, name: str, site: str):
         key = f"{site}:{name}"
@@ -768,6 +880,9 @@ class WebCore:
         self._log_add("Stopping all downloads…", "warn")
         threading.Thread(target=self.recorder.stop_all_recordings,
                          daemon=True, name="stop-all-dl").start()
+        n = self.brec.stop_everything()
+        if n:
+            self._log_add(f"Stopping and saving {n} browser recording(s)…", "warn")
 
     def _do_clear_recorder(self, via_api: bool = False):
         # "Stop everything": halt BOTH monitors before we tear down. The saved
@@ -785,6 +900,9 @@ class WebCore:
             self._auto_rec[key] = False
         self._persist_models()
         self._log_add("Clearing recorder — force-stopping all downloads…", "warn")
+        n_brec = self.brec.stop_everything()     # saved in the background
+        if n_brec:
+            self._log_add(f"Stopping and saving {n_brec} browser recording(s)…", "warn")
 
         def _worker():
             # Force-stop EVERY active download and wait for the processes to die
@@ -800,6 +918,7 @@ class WebCore:
                 audit.log_event("clear_recorder",
                                 source="api" if via_api else "ui",
                                 count=len(row_keys), stopped=stopped,
+                                browser_stopped=n_brec,
                                 models=sorted(row_keys))
                 self._log_add(
                     "Recorder cleared%s — %d download(s) stopped."
@@ -875,6 +994,9 @@ class WebCore:
         cfg.tdlib_dir = ((s.telegram_session_dir or "").strip()
                          or os.path.join(os.path.dirname(_SRC), "Pipeline", ".tdlib"))
         cfg.uploaded_log = os.path.join(cfg.tdlib_dir, "uploaded.txt")
+        cfg.topic_mode = ("per_model" if self.settings.telegram_topic_mode
+                          == "per_model" else "fixed")
+        cfg.topics_file = os.path.join(cfg.tdlib_dir, "topics.json")
         cfg.ffmpeg_path = self.recorder.ffmpeg_path or "ffmpeg"
         cfg.ffprobe_path = "ffprobe"
         from pipeline_worker import TELEGRAM_MAX_BYTES
@@ -926,6 +1048,7 @@ class WebCore:
                 fresh = self._build_pipeline_config()
                 cfg.api_id, cfg.api_hash = fresh.api_id, fresh.api_hash
                 cfg.chat_id, cfg.topic_id = fresh.chat_id, fresh.topic_id
+                cfg.topic_mode = fresh.topic_mode
             cfg.do_convert = self.settings.pipeline_do_convert
             cfg.do_upload = self.settings.pipeline_do_upload
             self._pipe_log_add(
@@ -969,11 +1092,18 @@ class WebCore:
         """Worker thread — block until the page answers (or 5 min timeout)."""
         self._prompt_val = ""
         self._prompt_evt = threading.Event()
+        # Browser clients pick the prompt up from state(); the desktop window
+        # (if any) is also told directly.
+        self._prompt_label = label
+        if self.window is not None:
+            try:
+                self.window.evaluate_js(f"UI.pipePrompt({json.dumps(label)})")
+            except Exception:
+                pass
         try:
-            self.window.evaluate_js(f"UI.pipePrompt({json.dumps(label)})")
-        except Exception:
-            return ""
-        self._prompt_evt.wait(timeout=300)
+            self._prompt_evt.wait(timeout=300)
+        finally:
+            self._prompt_label = ""
         return self._prompt_val
 
     def _pipeline_reauth(self, confirmed: bool) -> dict:
@@ -1054,6 +1184,18 @@ class WebCore:
         through the status gate; it is then resolved fresh."""
         key = f"{site}:{name.lower()}"
         tile_cap = max(0, int(quality or 0)) if force_embedded else None
+        if site == "chaturbate" and force_embedded and self._browser_rec_available():
+            # Chaturbate refuses the direct stream: tiles (and the extension's
+            # mini player) watch what a Browser recording window downloads.
+            if self.brec.watchable(name.lower()):
+                return {"ok": True, "mode": "embedded", "title": f"{name} ({site})",
+                        "url": cb_relay.local_url(
+                            f"/b/{urllib.parse.quote(name.lower())}/master.m3u8")}
+            return {"ok": False, "paused_ms": 30000,
+                    "tile_msg": "Browser Record this model to watch it here",
+                    "error": f"{name}: Chaturbate only plays in a Browser recording "
+                             "window now — start one (right-click → 🎥 Browser Record) "
+                             "and this tile plays it."}
         cfg = self.recorder.models.get(key)
         status = cfg.status if cfg else None
         fresh = untracked and cfg is None
@@ -1304,10 +1446,16 @@ class WebCore:
         self._closing = True
         self._rec_pool.shutdown(wait=False, cancel_futures=True)
         self._stop_api_server()
+        if self.web is not None:
+            self.web.stop()
         self._remove_tray()
         self._persist_models()
 
         def _shutdown():
+            try:
+                self.brec.stop_all()     # saves each open browser recording
+            except Exception:
+                pass
             try:
                 self.recorder.stop_monitor()
             except Exception:
@@ -1344,6 +1492,11 @@ class WebCore:
             self._api_server = None
             log.warning("API port %s busy (%s) — another Scr33nX is running.",
                         _API_PORT, e)
+            if "--service" in sys.argv:
+                # A service manager shows the console, not a message box.
+                print(f"Scr33nX is already running (port {_API_PORT} in use) — "
+                      f"close the other copy first.", flush=True)
+                os._exit(1)
             try:
                 ctypes.windll.user32.MessageBoxW(
                     None,
@@ -1391,7 +1544,44 @@ class WebCore:
             return
         self._tray = tray
 
+    # ── Browser access (webserver.py) ─────────────────────────────────────────
+
+    def _web_urls(self) -> dict:
+        import webserver
+        s = self.settings
+        local = f"http://127.0.0.1:{webserver.WEB_PORT}/"
+        if s.api_token and s.web_ui_key:     # token set → this PC needs the key too
+            local += f"?k={s.web_ui_key}"
+        phone_short = (f"http://{webserver.lan_ip()}:{webserver.WEB_PORT}"
+                       if s.web_ui_lan and s.web_ui_key else "")
+        phone = f"{phone_short}/?k={s.web_ui_key}" if phone_short else ""
+        return {"local": local, "phone": phone, "phone_short": phone_short,
+                "code": s.web_ui_key if phone_short else ""}
+
+    def _apply_web_access(self):
+        """(Re)start or stop the browser server to match the settings."""
+        if self.web is None:
+            return
+        s = self.settings
+        if not (s.web_ui_enabled or self.headless):
+            self.web.stop()
+            return
+        if (s.web_ui_lan or s.api_token) and not s.web_ui_key:
+            import webserver
+            s.web_ui_key = webserver.new_key()
+            save_settings(s)
+        if self.web.start(s.web_ui_lan, s.web_ui_key, local_key=bool(s.api_token)):
+            u = self._web_urls()
+            self._log_add(f"Browser access: {u['local']}"
+                          + ("  ·  phone access ON (see Settings)" if u["phone"] else ""),
+                          "accent")
+        else:
+            self._log_add(f"Browser access unavailable: {self.web.error}", "warn")
+
     def _restore_from_tray(self):
+        if self.window is None and self.headless:
+            webbrowser.open(self._web_urls()["local"])
+            return
         if self.window is not None:
             for op in ("show", "restore"):   # un-hide, then un-minimize
                 try:
@@ -1426,7 +1616,11 @@ class WebCore:
         hist: list = []   # (t, down_total, up_total) over the last minute
         while True:
             try:
-                total = cb_relay.bytes_downloaded()
+                # Browser recordings download in their own windows, not
+                # through the relay.
+                brec = getattr(self, "brec", None)
+                total = (cb_relay.bytes_downloaded()
+                         + (brec.bytes_downloaded() if brec else 0))
             except Exception:
                 total = 0
             now = time.monotonic()
@@ -1497,31 +1691,46 @@ class WebCore:
     # ── Dashboard / snapshot ──────────────────────────────────────────────────
 
     def _dashboard_counts(self):
-        tally = {s: [0, 0, 0, 0] for s, _l in _DASH_SITES}
+        # [total, recording, online, offline, browser] — "browser" = Chaturbate
+        # models with a live Browser recording window (saving, paused or
+        # loading); they're counted there instead of online/offline.
+        tally = {s: [0, 0, 0, 0, 0] for s, _l in _DASH_SITES}
         with self._rows_lock:
             row_keys = list(self._rows)
+        brec_names = set()
+        brec = getattr(self, "brec", None)
+        if brec is not None:
+            try:
+                brec_names = {st["name"].lower() for st in brec.status()
+                              if st.get("state") in ("opening", "loading", "recording")}
+            except Exception:
+                pass
         for k in row_keys:
-            t = tally.get(k.split(":", 1)[0])
+            site, _, name = k.partition(":")
+            t = tally.get(site)
             if t is None:
                 continue
             t[0] += 1
             cfg = self.recorder.models.get(k)
             st = cfg.status if cfg else None
-            if st == ModelStatus.RECORDING:
+            if site == "chaturbate" and name.lower() in brec_names \
+                    and st != ModelStatus.RECORDING:
+                t[4] += 1
+            elif st == ModelStatus.RECORDING:
                 t[1] += 1
             elif st == ModelStatus.ONLINE:
                 t[2] += 1
             else:
                 t[3] += 1
-        total = [0, 0, 0, 0]
+        total = [0, 0, 0, 0, 0]
         for c in tally.values():
-            for i in range(4):
+            for i in range(5):
                 total[i] += c[i]
         return tally, total
 
     def _api_dashboard(self) -> dict:
         tally, total = self._dashboard_counts()
-        keys = ("total", "recording", "online", "offline")
+        keys = ("total", "recording", "online", "offline", "browser")
         sites = {lbl: dict(zip(keys, tally[s])) for s, lbl in _DASH_SITES}
         return {"ok": True, "sites": sites, "all": dict(zip(keys, total))}
 
@@ -1602,6 +1811,10 @@ class WebCore:
             "low_disk": self.recorder.low_disk_blocked() is not None,
             "drops": self.recorder.drop_status(),
             "privacy": self.settings.privacy_mode_enabled,
+            "privacy_idle": self.settings.privacy_idle_secs,
+            "prompt": self._prompt_label,
+            "player": {"ver": self._player_ver, "items": self._player_items},
+            "brec": self.brec.status(),
             "log": log_new, "log_seq": self._log_seq,
             "pipe": {"running": pipe_running, "state": self._pipe_state,
                      "convert": self.settings.pipeline_do_convert,
@@ -1769,14 +1982,26 @@ class Bridge:
         return out
 
     def record(self, keys, start):
+        """REC / Stop (toolbar, row menus, Player). Chaturbate refuses normal
+        recording, so where Browser recording can run, REC opens a room
+        window for Chaturbate models and Stop closes (saves) it."""
         c = self._core
+        brec_ok = c._browser_rec_available()
+        cb, msg = [], ""
         for name, site in self._split_keys(keys):
             if bool(start):
-                c._launch_recording(name, site)
+                if site == "chaturbate" and brec_ok:
+                    cb.append(f"{site}:{name}")
+                else:
+                    c._launch_recording(name, site)
             else:
+                if site == "chaturbate":
+                    c.brec.stop(name.lower())
                 threading.Thread(target=c.recorder.stop_recording,
                                  args=(name, site), daemon=True).start()
-        return {"ok": True}
+        if cb:
+            msg = c._start_browser_or_note(cb)
+        return {"ok": True, "message": msg}
 
     def set_auto(self, key, enabled):
         key = str(key or "")
@@ -2054,7 +2279,10 @@ class Bridge:
                                     source="ui")
                 if auto:
                     c._auto_rec[key] = True
-                c._launch_recording(name, site)
+                if site == "chaturbate" and c._browser_rec_available():
+                    c._start_browser_or_note([key])   # Chaturbate → room window
+                else:
+                    c._launch_recording(name, site)
                 n += 1
             if n:
                 c._persist_models()
@@ -2063,11 +2291,36 @@ class Bridge:
         c.after(0, _do)
         return {"ok": True}
 
-    def saved_export(self):
-        import webview
+    # ── Browser recording (Chaturbate, real WebView2 windows) ──
+    def browser_rec_start(self, sids):
+        return self._core._browser_rec_start(sids)
+
+    def browser_rec_stop(self, name):
+        return {"ok": self._core.brec.stop(str(name))}
+
+    def browser_rec_show(self, name):
+        return {"ok": self._core.brec.show(str(name))}
+
+    def browser_rec_dismiss(self, name):
+        self._core.brec.dismiss(str(name))
+        return {"ok": True}
+
+    def saved_export(self, to_browser=False):
         c = self._core
         if not c._saved_data:
             return {"ok": False, "error": "Saved Models list is empty."}
+        if to_browser or c.window is None:
+            # Browser: hand the file to the page to download.
+            with c._rows_lock:
+                saved_items = [dict(d) for d in c._saved_data.values()]
+            items = [{"name": d["name"], "site": d["site"],
+                      "rank": c._get_rank(d["name"], d["site"])}
+                     for d in saved_items]
+            audit.log_event("export", source="web", count=len(items))
+            return {"ok": True, "name": "saved_models.json",
+                    "data": json.dumps({"version": 2, "saved_models": items},
+                                       indent=2)}
+        import webview
         res = c.window.create_file_dialog(
             webview.SAVE_DIALOG, save_filename="saved_models.json",
             file_types=("JSON (*.json)",))
@@ -2116,19 +2369,29 @@ class Bridge:
             msg += f"\n\nMerged with existing file: {kept} kept, {updated} updated."
         return {"ok": True, "msg": msg}
 
-    def saved_import(self):
-        import webview
+    def saved_import(self, content=None):
         c = self._core
-        res = c.window.create_file_dialog(
-            webview.OPEN_DIALOG, file_types=("JSON (*.json)", "All files (*.*)"))
-        path = res[0] if isinstance(res, (list, tuple)) and res else res
-        if not path:
-            return {"ok": False, "cancelled": True}
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception as e:
-            return {"ok": False, "error": f"Could not read file:\n{e}"}
+        if content is not None:
+            # Browser: the page read the chosen file and sent its text.
+            path = "(uploaded in the browser)"
+            try:
+                data = json.loads(str(content))
+            except Exception as e:
+                return {"ok": False, "error": f"Could not read file:\n{e}"}
+        else:
+            if c.window is None:
+                return {"ok": False, "error": "No desktop window — choose the file in the browser."}
+            import webview
+            res = c.window.create_file_dialog(
+                webview.OPEN_DIALOG, file_types=("JSON (*.json)", "All files (*.*)"))
+            path = res[0] if isinstance(res, (list, tuple)) and res else res
+            if not path:
+                return {"ok": False, "cancelled": True}
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception as e:
+                return {"ok": False, "error": f"Could not read file:\n{e}"}
         items = data.get("saved_models") if isinstance(data, dict) else None
         if not isinstance(items, list):
             return {"ok": False, "error": "File is not a valid saved-models export."}
@@ -2202,16 +2465,29 @@ class Bridge:
         s.telegram_api_hash     = str(f.get("api_hash", s.telegram_api_hash)).strip()
         s.telegram_group_id     = str(f.get("group_id", s.telegram_group_id)).strip()
         s.telegram_topic_id     = str(f.get("topic_id", s.telegram_topic_id)).strip()
+        if "topic_mode" in f:
+            s.telegram_topic_mode = ("per_model" if f.get("topic_mode") == "per_model"
+                                     else "fixed")
         s.pipeline_converted_dir = str(f.get("converted_dir", s.pipeline_converted_dir)).strip()
         s.telegram_session_dir  = str(f.get("session_dir", s.telegram_session_dir)).strip()
         save_pipeline_settings(s)
-        self._core._pipe_log_add("Pipeline settings saved.", "accent")
+        # Topic routing is read per upload, so a running pipeline picks the
+        # new mode/topic up from its next file.
+        pl = self._core.pipeline
+        if pl and pl.running:
+            fresh = self._core._build_pipeline_config()
+            pl.cfg.topic_id, pl.cfg.topic_mode = fresh.topic_id, fresh.topic_mode
+        self._core._pipe_log_add(
+            "Pipeline settings saved — uploads go to "
+            + ("one topic per model." if s.telegram_topic_mode == "per_model"
+               else "the fixed topic."), "accent")
         return {"ok": True}
 
     def pipeline_get(self):
         s = self._core.settings
         return {"api_id": s.telegram_api_id, "api_hash": s.telegram_api_hash,
                 "group_id": s.telegram_group_id, "topic_id": s.telegram_topic_id,
+                "topic_mode": s.telegram_topic_mode,
                 "converted_dir": s.pipeline_converted_dir,
                 "session_dir": s.telegram_session_dir,
                 "convert": s.pipeline_do_convert, "upload": s.pipeline_do_upload}
@@ -2227,7 +2503,8 @@ class Bridge:
 
     # ── settings ──
     def get_settings(self):
-        s = self._core.settings
+        c = self._core
+        s = c.settings
         return {
             "output_dir": s.output_dir,
             "max_size_mb": s.max_size_mb if s.max_size_mb else "",
@@ -2248,6 +2525,7 @@ class Bridge:
             "low_disk_resume_gb": s.low_disk_resume_gb,
             "playwright_fallback_enabled": s.playwright_fallback_enabled,
             "privacy_mode_enabled": s.privacy_mode_enabled,
+            "privacy_idle_secs": s.privacy_idle_secs,
             "preferred_browser": s.preferred_browser,
             "preview_mode": s.preview_mode,
             "preview_engine": s.preview_engine,
@@ -2258,6 +2536,10 @@ class Bridge:
             "ul_limit_mbps": s.ul_limit_mbps,
             "gpu_flags": s.gpu_flags,
             "api_token": s.api_token,
+            "web_ui_enabled": s.web_ui_enabled,
+            "web_ui_lan": s.web_ui_lan,
+            "web_urls": c._web_urls(),
+            "web_error": (c.web.error if c.web is not None else ""),
             "proxy_default": s.proxy_default,
             "proxies": {site: s.proxies.get(site, "") for site in netproxy.SITES},
             "cb_guard_enabled": s.cb_guard_enabled,
@@ -2268,6 +2550,11 @@ class Bridge:
             "cb_guard_fallback_proxy": s.cb_guard_fallback_proxy,
             "cb_throttle_enabled": s.cb_throttle_enabled,
             "cb_throttle_per_min": s.cb_throttle_per_min,
+            "brec_autostart": s.brec_autostart,
+            "brec_dim": s.brec_dim,
+            "brec_quality": s.brec_quality,
+            "brec_max_mb": s.brec_max_mb,
+            "brec_minimized": s.brec_minimized,
             "quality_options": [{"label": l, "height": h}
                                 for l, h in QUALITY_OPTIONS.items()],
         }
@@ -2311,6 +2598,20 @@ class Bridge:
             s.low_disk_resume_gb = s.low_disk_stop_gb + 1
         s.playwright_fallback_enabled = bool(p.get("playwright_fallback_enabled"))
         s.privacy_mode_enabled  = bool(p.get("privacy_mode_enabled"))
+        if "brec_autostart" in p:
+            s.brec_autostart = bool(p.get("brec_autostart"))
+        if "brec_quality" in p:
+            s.brec_quality = max(0, _int(p.get("brec_quality"), 0) or 0)
+        if "brec_minimized" in p:
+            s.brec_minimized = bool(p.get("brec_minimized"))
+        if "brec_max_mb" in p:
+            s.brec_max_mb = max(-1, _int(p.get("brec_max_mb"), -1))
+        if "brec_dim" in p:
+            dim = max(0, min(100, _int(p.get("brec_dim"), s.brec_dim) or 0))
+            if dim != s.brec_dim:
+                s.brec_dim = dim
+                c.brec.set_dim(dim)     # linked open windows follow the new default
+        s.privacy_idle_secs     = max(1, min(60, _int(p.get("privacy_idle_secs"), s.privacy_idle_secs) or s.privacy_idle_secs))
         s.preferred_browser     = str(p.get("preferred_browser", s.preferred_browser))
         s.preview_mode          = str(p.get("preview_mode", s.preview_mode))
         s.preview_engine        = str(p.get("preview_engine", s.preview_engine))
@@ -2325,7 +2626,15 @@ class Bridge:
         # (a changed value applies live without that).
         if ratelimit.UPLOAD.active != ul_was_on and getattr(c, "pipeline", None):
             c.pipeline.apply_upload_limit()
+        token_before = s.api_token
         s.api_token             = str(p.get("api_token", s.api_token)).strip()
+        web_before = (s.web_ui_enabled, s.web_ui_lan, bool(token_before))
+        if "web_ui_enabled" in p:
+            s.web_ui_enabled = bool(p.get("web_ui_enabled"))
+        if "web_ui_lan" in p:
+            s.web_ui_lan = bool(p.get("web_ui_lan"))
+        if (s.web_ui_enabled, s.web_ui_lan, bool(s.api_token)) != web_before:
+            c.after(300, c._apply_web_access)   # after this reply is sent
         # Proxies: a bad address keeps the previous value and is reported in
         # the saved note — never a dialog, never a crash.
         proxy_errs = []
@@ -2430,6 +2739,8 @@ class Bridge:
         return netproxy.test(str(proxy or ""), str(site or ""))
 
     def pick_folder(self, initial=""):
+        if self._core.window is None:
+            return {"path": "", "unsupported": True}
         import webview
         res = self._core.window.create_file_dialog(
             webview.FOLDER_DIALOG, directory=str(initial or ""))
@@ -2465,6 +2776,46 @@ class Bridge:
     def quit(self):
         self._core.after(0, self._core._api_quit)
         return {"ok": True}
+
+    def player_set(self, items=None):
+        """A screen changed its Player tiles → becomes the shared list."""
+        c = self._core
+        clean, seen = [], set()
+        for it in (items or [])[:100]:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("name") or "").strip()
+            site = str(it.get("site") or "").strip().lower()
+            k = f"{site}:{name.lower()}"
+            if name and site and k not in seen:
+                seen.add(k)
+                clean.append({"name": name, "site": site})
+        c._player_items = clean
+        c._player_ver += 1
+        return {"ok": True, "ver": c._player_ver}
+
+    def web_set_code(self, code=""):
+        """Settings → Web & phone access → Set code (a code the user picks)."""
+        import webserver
+        c = self._core
+        norm = webserver._norm(code)
+        if len(norm) < 4:
+            return {"ok": False, "error": "Use at least 4 letters or numbers."}
+        if len(norm) > 32:
+            return {"ok": False, "error": "Use 32 characters or fewer."}
+        c.settings.web_ui_key = norm
+        save_settings(c.settings)
+        c.after(300, c._apply_web_access)
+        return {"ok": True, "code": norm}
+
+    def web_new_key(self):
+        """Settings → Web & phone access → New link (old phone links stop working)."""
+        import webserver
+        c = self._core
+        c.settings.web_ui_key = webserver.new_key()
+        save_settings(c.settings)
+        c.after(300, c._apply_web_access)
+        return {"ok": True, "urls": c._web_urls()}
 
     def open_url(self, url):
         url = str(url or "")
@@ -2565,26 +2916,193 @@ def _warn_webview2_missing():
         pass
 
 
+def _service_console():
+    """--service: mirror the log to the console a service manager (e.g.
+    MicroTerminal Manager) shows. UTF-8 so emoji in log lines can't crash a
+    cp1252 console."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except Exception:
+            pass
+    h = logging.StreamHandler(sys.stdout)
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s",
+                                     "%H:%M:%S"))
+    logging.getLogger().addHandler(h)
+
+
+# Browser recording windows must keep playing while covered or minimized, so
+# WebView2 background throttling is always off (Settings → GPU flags add more).
+_BG_FLAGS = ("--disable-background-timer-throttling "
+             "--disable-backgrounding-occluded-windows "
+             "--disable-renderer-backgrounding "
+             # also covered by the GPU flags' own --disable-features list
+             "--disable-features=CalculateNativeWinOcclusion")
+
+
+def _add_webview2_flags(flags: str):
+    """WebView2 reads this variable when its environment is created (inside
+    webview.start), so call before start()."""
+    prev = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (prev + " " + flags).strip()
+
+
+def _webview_storage() -> str:
+    """Persistent WebView2 profile (pywebview defaults to private mode):
+    Browser recording windows keep the site's age-check / cookie choice and
+    the UI's saved filters survive a restart."""
+    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+                        "Scr33nX", "webview")
+
+
+def _has_desktop() -> bool:
+    """True when this process runs in an interactive Windows session (a
+    console/tray launcher like MicroTerminal Manager), False in session 0
+    (a real Windows service — no desktop to show windows on)."""
+    try:
+        sid = ctypes.c_ulong(0)
+        k32 = ctypes.windll.kernel32
+        if k32.ProcessIdToSessionId(k32.GetCurrentProcessId(), ctypes.byref(sid)):
+            return sid.value != 0
+    except Exception:
+        pass
+    return False
+
+
+def _run_web_host(core) -> bool:
+    """--web / --service: run the WebView2 GUI loop on the main thread with
+    one hidden host window, so Browser recording can open room windows
+    although there is no app window. Blocks until the app quits; returns
+    False (without blocking) if WebView2 / pywebview isn't usable or there is
+    no desktop — the caller then keeps its plain loop and Browser recording
+    stays unavailable."""
+    if not _has_desktop():
+        log.info("No desktop session — Browser recording unavailable")
+        return False
+    try:
+        import webview
+    except ImportError:
+        log.info("Browser recording host: pywebview not installed — Browser recording unavailable")
+        return False
+    if _webview2_installed() is False:
+        log.info("Browser recording host: WebView2 Runtime missing — Browser recording unavailable")
+        return False
+    log.info("Browser recording host: starting WebView2 (hidden window)")
+    try:
+        host = webview.create_window("Scr33nX (browser recording host)",
+                                     html="<html><body></body></html>",
+                                     hidden=True, width=200, height=120)
+    except Exception as e:
+        log.warning("Browser recording host: couldn't create the window: %s", e)
+        return False
+    core.brec_host = host
+
+    def _watch():
+        while not core._closing:
+            time.sleep(0.5)
+        time.sleep(1.5)                  # the shutdown thread stops the rest
+        t0 = time.time()
+        while core.brec.busy() and time.time() - t0 < 600:
+            time.sleep(0.5)              # let open browser recordings save
+        try:
+            host.destroy()               # ends webview.start() below
+        except Exception:
+            os._exit(0)
+
+    threading.Thread(target=_watch, daemon=True, name="web-host-watch").start()
+    _add_webview2_flags(_BG_FLAGS)
+    try:
+        webview.start(gui="edgechromium", private_mode=False,
+                      storage_path=_webview_storage())
+    except Exception as e:
+        log.warning("Browser recording host: WebView2 failed to start (%s) — Browser recording "
+                    "unavailable", e)
+        core.brec_host = None
+        return False
+    return True
+
+
 def main():
+    service = "--service" in sys.argv     # run under a service manager
+    headless = service or "--web" in sys.argv
+    if service:
+        _service_console()
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Scr33nX.App")
     except Exception:
         pass
-    try:
-        import webview
-    except ImportError:
-        print("pywebview is required for the web UI:  pip install pywebview")
-        sys.exit(1)
+    if not headless:
+        try:
+            import webview
+        except ImportError:
+            print("pywebview is required for the web UI:  pip install pywebview")
+            sys.exit(1)
 
-    # Fail fast with a friendly message rather than a cryptic COM/pywebview
-    # traceback — but only on a confirmed "missing" (None = inconclusive,
-    # don't block; the try/except around webview.start below is the backstop).
-    if _webview2_installed() is False:
-        _warn_webview2_missing()
-        sys.exit(1)
+        # Fail fast with a friendly message rather than a cryptic COM/pywebview
+        # traceback — but only on a confirmed "missing" (None = inconclusive,
+        # don't block; the try/except around webview.start below is the backstop).
+        if _webview2_installed() is False:
+            _warn_webview2_missing()
+            sys.exit(1)
 
+    import webserver
     core = WebCore()
     bridge = Bridge(core)
+    core.web = webserver.WebServer(bridge, relay_port=lambda: cb_relay._port)
+    core.headless = headless
+    core._apply_web_access()
+
+    if core.headless:
+        # Browser-only mode: no desktop window.
+        #   --web      opens the browser; the tray icon's "Show" reopens it and
+        #              its Quit (or the web UI) stops the app.
+        #   --service  no browser, no tray: a service manager owns the process
+        #              and shows the log; Stop / Ctrl+C shuts down cleanly.
+        if not core.web.running:
+            log.error("browser server failed to start (%s)", core.web.error)
+            core._api_quit()
+            time.sleep(0.5)
+            os._exit(1)
+        urls = core._web_urls()
+        if service:
+            import signal
+
+            def _stop(*_):
+                log.info("Stop requested — shutting down…")
+                core._api_quit()
+            for sig in ("SIGINT", "SIGTERM", "SIGBREAK"):
+                if hasattr(signal, sig):
+                    try:
+                        signal.signal(getattr(signal, sig), _stop)
+                    except (ValueError, OSError):
+                        pass
+            print(f"\n  Scr33nX v{APP_VERSION} running as a service (no window)\n"
+                  f"  ->  This PC:  {urls['local']}\n"
+                  + (f"  ->  Phone:    {urls['phone_short']}   (code {urls['code']})\n"
+                     if urls["phone"]
+                     else "  ->  Phone:    off (Settings -> Web & phone access)\n"),
+                  flush=True)
+        else:
+            core.after(0, core._ensure_tray)
+            webbrowser.open(urls["local"])
+        # WebView2 keeps running behind a hidden window so Browser recording
+        # works without the app window; this blocks until the app quits.
+        if _run_web_host(core):
+            if not core._closing:       # GUI loop ended on its own (Ctrl+C)
+                core._api_quit()
+            t0 = time.time()
+            time.sleep(1.5)
+            while core.brec.busy() and time.time() - t0 < 600:
+                time.sleep(0.5)
+            os._exit(0)
+        try:
+            while not core._closing:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            core._api_quit()
+        time.sleep(1.5)
+        os._exit(0)
+
     try:
         window = webview.create_window(
             "Scr33nX", os.path.join(_SRC, "webui", "index.html"),
@@ -2600,7 +3118,7 @@ def main():
     def on_closing():
         if core._closing:
             return True
-        n = core._active_recording_count()
+        n = core._active_recording_count() + len(core.brec.active())
         if n > 0:
             try:
                 window.evaluate_js(f"UI.confirmQuit({n})")
@@ -2618,6 +3136,7 @@ def main():
     window.events.shown += lambda: threading.Timer(
         0.4, _apply_window_icon, args=("Scr33nX",)).start()
 
+    _add_webview2_flags(_BG_FLAGS)
     if core.settings.gpu_flags:
         # Experimental (Settings → GPU / rendering flags). WebView2 reads this
         # variable when it creates its environment, i.e. inside start().
@@ -2630,7 +3149,8 @@ def main():
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (prev + " " + flags).strip()
         log.info("WebView2 experimental GPU/rendering flags enabled")
     try:
-        webview.start(gui="edgechromium", debug=("--debug" in sys.argv))
+        webview.start(gui="edgechromium", debug=("--debug" in sys.argv),
+                      private_mode=False, storage_path=_webview_storage())
     except Exception as e:
         # The EdgeChromium backend is initialized lazily inside .start(), so a
         # missing/broken WebView2 Runtime often only surfaces here rather than

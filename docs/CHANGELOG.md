@@ -10,6 +10,217 @@ grouped by date / milestone.
 
 ## [Unreleased]
 
+### Added
+- **Browser recording for Chaturbate.** Chaturbate's video servers now only
+  serve real browsers, so normal Chaturbate recording is refused (the
+  **Chaturbate paused** tiles). On the **Recorder** or **Saved Models** tab
+  (or a Player tile), tick up to 60 online Chaturbate models, right-click →
+  **🎥 Browser Record**. Each room opens in
+  its own window, with images, page sounds, ads and chat blocked, and Scr33nX
+  saves the video that page's player downloads: same quality, no
+  re-encoding, nothing downloaded twice. Click the site's age check once the
+  first time. A **Browser recordings** panel shows time and size with
+  **Show** / **Stop**. Each recording ends with the show and is saved as a
+  normal `.ts` in your output folder. Rooms never open or reopen by
+  themselves. Works in the app window, with `Scr33nX.bat --web`, and with
+  `--service` when it's started from your desktop (e.g. by a launcher). The
+  room windows open on this PC's desktop. Not available as a real Windows
+  service. Room windows are locked to the stream's highest quality, so the
+  player's "Auto" can't drop it mid-show. Once the video plays, the window
+  shows only the video, filling the window (no chat, menus or ads); press
+  **F2** in the window to toggle the full page.
+- **AUTO uses Browser recording for Chaturbate.** A Chaturbate model with
+  AUTO on now opens a Browser recording window by itself when it comes online,
+  instead of the normal recording Chaturbate refuses (which also kept tripping
+  the **Chaturbate paused** protection). It reopens 2 minutes after a show
+  ends if the model is still online. After you press **Stop**, close the
+  window, or a recording fails, it waits until the model has gone offline and
+  come back. Up to **60** browser recordings can run at once (was 10).
+- **Browser recording status, panel arrow and in-window buttons.** A model
+  being browser-recorded now shows **BROWSER REC** in the status column
+  (Recorder, Saved Models, Player tiles) instead of a plain ONLINE. The
+  **Browser recordings** panel has a **▾** arrow that slides it down to its
+  title bar and back up (remembered), and its list scrolls under a fixed title.
+  Each room window has **■ Stop recording** / **● Start recording** buttons in
+  the top-left: Stop pauses saving without closing the window, and Start
+  resumes into a new part file.
+- **Dim slider in Browser recording windows.** Under the Stop/Start button, a
+  slider dims the video from 0 to 100%. By default every window shares one
+  level (moving it in one window moves them all). Click **🔗 All** to make a
+  window keep its own level, and click again to rejoin.
+- **Settings → 🎥 Browser recording card.** **Auto record** (off = windows you
+  open start paused until you press **● Start recording**; AUTO-opened
+  windows always record), **Default dim** (where every linked window's slider
+  starts; saving moves the open ones), and **Quality** (best at or under your
+  choice instead of always the highest).
+- **REC and Stop work for browser recording.** On Chaturbate models, the
+  toolbar **▶ REC** / **⏹ Stop** buttons, the right-click Start/Stop Recording
+  entries and the Player's REC/Stop now open or close a Browser recording
+  window (one model or a whole selection), since Chaturbate refuses normal
+  recording. Models already in a window are left alone; offline ones are
+  skipped and listed in the log.
+- **Browser rec status filter.** The **Status ▾** filter on the Recorder,
+  Saved Models and Player tabs has a **Browser rec** choice; models in a
+  Browser recording window no longer match **Online**.
+- **Open browser-recording windows minimized.** New setting in the
+  🎥 Browser recording card: room windows open on the taskbar and keep
+  recording there; the panel's **Show** brings one up.
+- **Live panel counts browser recordings.** The sidebar's live panel has a
+  **◉ BROWSER** column (and a striped bar segment) for Chaturbate models in a
+  Browser recording window, and **LIVE** now counts them, instead of showing
+  them as ONLINE with 0 LIVE. `GET /dashboard` has the same `browser` count.
+- **Extension shows browser recordings without opening the popup.** The
+  toolbar icon shows **BREC** on the page of a model being browser-recorded
+  (amber when paused, **BR…** while its window loads) and counts browser
+  recordings in the global number; thumbnails get a glowing
+  **● BROWSER REC** badge (amber **❚❚ BROWSER REC** when paused), and the
+  **● REC** highlight filter includes them.
+- **Browser recording file size.** The 🎥 Browser recording settings card has
+  a **File size** choice: follow **Max File Size** (as before), **never split**
+  (one file per show), or split at its own size used only for browser
+  recordings. The card is also split into clear sections now.
+- **Watch browser recordings in the Player.** Chaturbate Player tiles (and
+  the extension's hover mini player) now play a model that's being
+  browser-recorded, using the video its room window already downloads, so
+  nothing is downloaded twice. It's about 6–10 s behind the window. Chaturbate
+  tiles no longer try the direct stream, which Chaturbate refuses (and which
+  kept tripping **Chaturbate paused**); without a browser recording they show
+  "Browser Record this model to watch it here".
+- **Browser Record from the browser extension.** Add a Chaturbate model to the
+  Recorder from its room page; once it's online the popup offers
+  **🎥 Browser Record**, then **Stop Browser Recording** while it runs (Chrome
+  and Firefox). New local API endpoint `POST /browser_record`.
+- **Filters remember your picks.** The **Status ▾** (including **Hide
+  cross-site recording**) and **Rank ▾** filters on the Recorder, Saved Models
+  and Player tabs now stay as you left them when the page reloads, e.g. after
+  switching browser tabs or apps on a phone. Each browser keeps its own
+  choices; **Clear filter** resets them.
+- **Use Scr33nX in a browser.** The default UI is now also served at
+  **http://127.0.0.1:5250** — open it in Chrome, Edge or Firefox on this PC
+  while Scr33nX runs. Everything works the same as in the window. To run with
+  no window at all, start **`Scr33nX.bat --web`**. That opens the browser, and
+  the tray icon's *Show* opens it again.
+- **Run Scr33nX as a background service.** `python app_web.py --service`
+  (from `src\`) runs Scr33nX with no window, tray icon or browser tab, so a
+  service manager such as MicroTerminal Manager can keep it running. The
+  activity log and the PC/phone links appear in the manager's console. Its
+  **Stop** shuts Scr33nX down cleanly.
+- **Phone access.** Turn on **⚙ Settings → 📱 Web & phone access → Allow
+  phone access**, Save, and open the short address shown there (e.g.
+  `http://10.0.0.14:5250`) on a phone on the same Wi-Fi. It asks once for the
+  6-character **access code** shown next to the address, then remembers it.
+  Other devices on the network can't get in without the code, and repeated
+  wrong guesses are blocked. Choose your own code with **Set code**, or make a
+  random one with **🔄 New code**.
+- **Phone layout.** On a narrow screen, the sidebar (Add Model and live
+  dashboard) moves behind a **☰** button and recorder rows become two-line
+  cards. In Theater mode the big video fills the phone's width (portrait) or
+  height (landscape), with the other tiles in a sideways row underneath. The tabs scroll sideways. The Player tab works on
+  the phone too.
+- **Privacy Mode delay is adjustable.** Under **⚙ Settings → Behavior → 🔒
+  Privacy Mode**, the new **Cover the screen after** box sets how many seconds
+  the app must sit untouched before the cover appears: 1 to 60 (default 3,
+  the old fixed value).
+- **Compact phone toolbars.** On a phone each tab's toolbar is two short rows
+  instead of a wall of buttons: search and a **⋯** menu, then **Sort**,
+  **Status** and **Rank**. **Sort** does what tapping a column header does on
+  the PC (Model, Rank, Status, Size, Auto, Saved; tap again to flip). **⋯**
+  holds the other buttons (Start/Stop Monitor, Remove Offline, Clear
+  Recorder, Stop All Downloads, Links, Export, Import, Fill Top Ranked…) and,
+  when rows are selected, REC / Stop / Toggle AUTO / Remove / Add to Saved.
+  In Theater on a phone, the big tile's controls sit on two tidy lines, the
+  thumbnails are smaller, and the Strip: Bottom / Side switch is hidden
+  because it had no effect there. The PC layout is unchanged.
+- **Select many models at once on a phone.** In Recorder and Saved Models,
+  hold a row for a moment, then keep your finger down and slide up or down.
+  Every row you pass is selected, and sliding back un-selects. Start on the
+  checkbox column to skip the hold and select as soon as you slide. Checked
+  rows get a light red tint (in the app window too). At the top or
+  bottom edge the list scrolls by itself, like Google Photos. While rows are
+  selected, a tap adds or removes one, and a bar at the bottom shows the count
+  with **All**, **Actions** (the usual row menu, for all selected rows) and
+  **✕** to clear.
+- **The Player is the same on every screen.** Tiles added or closed on the
+  phone, in a PC browser or in the app window show up everywhere within about
+  a second. Each screen keeps its own layout (Grid/Theater) and plays its own
+  video; tiles on a screen that isn't showing the Player stay paused.
+- **A Telegram topic per model.** Output / Upload → **Upload to** now has two
+  modes: **One fixed topic**, which works as before, or **A topic per model**.
+  In per-model mode, the first upload for a model creates a topic named after
+  them, or reuses one that already has that name, and all of their videos go
+  there. If a topic is deleted, the next upload makes a new one. You can
+  switch modes at any time, even while the pipeline is running. The group must
+  have Topics turned on, and your Telegram account must be allowed to create
+  topics.
+
+- If you've set an **API token**, the browser page on this PC also needs its
+  key. Open it with the link shown under **📱 Web & phone access**.
+
+### Changed
+- The app window now keeps its browser data between launches (in
+  `%LOCALAPPDATA%\Scr33nX\webview`), so the site's age check in Browser
+  recording windows and your saved filters survive a restart. Background
+  throttling is always off, so covered or minimized windows keep playing.
+- Telegram uploads now also send the topic in the format the bundled TDLib
+  (1.8.64) uses, alongside the older one.
+
+### Fixed
+
+- **Speed meter now counts browser recordings.** The ↓ meter ignored them, so
+  it could show 0 while dozens of rooms were downloading. They're now in the
+  header total, and the **Browser recordings** panel shows each room's speed
+  and the total. (The download speed limit still can't slow them.)
+- **Low-disk guard now covers browser recordings.** With **⛔ Stop All on Low
+  Disk Space** on, browser recordings kept writing and new ones could still
+  open while the app said recording was blocked. Now open ones are stopped
+  and saved, and new ones (yours or AUTO's) are refused until free space
+  reaches the resume level; AUTO then reopens its models that are still
+  online. It works with monitoring off too.
+- **Stop All Downloads and Clear Recorder now stop browser recordings.** They
+  left them running; now every open one is stopped and saved, a few at a time.
+  `POST /stop_all`, `POST /clear` and the bot's `stop-all` / `clear` do the same.
+- **Saving a browser recording needs less free space.** Each part's temporary
+  files are deleted as soon as that part is saved, instead of all at the end,
+  so a split recording no longer needs room for a second full copy.
+- **Browser recordings left as separate video/audio files.** When several
+  rooms were stopped at once, joining a recording's last part could fail.
+  That part was then left as two files (`…_video.mp4` and `…_audio.mp4`),
+  which the pipeline never converts or uploads. The join is now retried
+  once, and the log shows why it failed.
+- **Frame loss in browser recordings.** Two causes fixed. A piece of
+  video that was still missing when its segment moved out of the live
+  playlist's "parts" window was skipped at once without being logged,
+  dropping up to a segment of video; it's now waited for (and logged as a
+  gap only if it never comes). And when WebView2 hands over an empty copy
+  of a piece the player downloaded (it does for some live pieces), the room
+  window now fetches that piece again — usually from its own cache — and
+  passes it on, instead of leaving a hole.
+
+- **Saved browser recordings kept counting time.** The Browser recordings
+  panel's time now stops when a recording ends (at the last video for a
+  show that ended), instead of running on after it was saved.
+
+- **Browser recording windows did more work than needed.** Their request
+  filter failed on every non-image request (a misspelled WebView2 name), so
+  the chat connection and ad/tracker sites were never blocked and kept
+  running in every room window. They're blocked now, as intended (if a
+  room's player needs the connection, the window reloads once with it on).
+
+- **Room-window buttons stay put.** A fast scroll in a Browser recording
+  window could make the site rebuild its player and the Start/Stop and dim
+  controls seem to disappear. The page under the video no longer scrolls,
+  a short gap without video keeps the video-only view, and the controls are
+  put back if the page ever removes them.
+
+- **Sorting the Recorder by Status with browser recordings.** Models shown as
+  **BROWSER REC** were sorted as ONLINE and scattered among online models;
+  they now sort right after normal recordings (saving, then paused, then
+  loading).
+- **Privacy Mode kept covering the screen while you used the phone.** Only
+  taps counted as activity, so dragging or scrolling with a finger looked
+  idle. Touching, dragging and scrolling (including the glide after a flick)
+  now all count.
+
 ---
 
 ## V3.0 — 2026-11-10

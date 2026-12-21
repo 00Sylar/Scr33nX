@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Scr33nX</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
@@ -10,6 +11,7 @@
 <div class="app">
 
   <header class="header">
+    <button class="side-btn" id="btn-side" title="Add model &amp; live dashboard">☰</button>
     <div class="brand">
       <span class="mark">Scr33n<em>X</em></span>
       <span class="ver" id="ver">v—</span>
@@ -47,7 +49,7 @@
           <span class="n"><span class="dot"></span><span id="dash-live">0 LIVE</span></span>
           <small id="dash-total">0 models</small>
         </div>
-        <div class="dash-legend"><span class="rec">▶ REC</span><span class="on">● ONLINE</span><span class="off">○ IDLE</span></div>
+        <div class="dash-legend"><span class="rec">▶ REC</span><span class="br" title="Browser recording windows">◉ BROWSER</span><span class="on">● ONLINE</span><span class="off">○ IDLE</span></div>
         <div id="dash-rows"></div>
       </div>
     </aside>
@@ -78,20 +80,24 @@
       <!-- ═══ RECORDER ═══ -->
       <section class="panel active" data-panel="recorder">
         <div class="toolbar">
-          <span class="sel" id="rec-sel">0 selected</span>
-          <button class="btn rec" id="b-rec">▶ REC</button>
-          <button class="btn" id="b-stop">⏹ Stop</button>
-          <button class="btn" id="b-auto">☑ Toggle AUTO</button>
+          <span class="sel m-hide" id="rec-sel">0 selected</span>
+          <button class="btn rec m-hide" id="b-rec">▶ REC</button>
+          <button class="btn m-hide" id="b-stop">⏹ Stop</button>
+          <button class="btn m-hide" id="b-auto">☑ Toggle AUTO</button>
           <span class="vsep"></span>
-          <button class="btn danger" id="b-remove">✕ Remove</button>
-          <button class="btn danger" id="b-remoff">✕ Remove Offline</button>
-          <button class="btn" id="b-addsaved">★ Add to Saved</button>
+          <button class="btn danger m-hide" id="b-remove">✕ Remove</button>
+          <button class="btn danger m-hide" id="b-remoff">✕ Remove Offline</button>
+          <button class="btn m-hide" id="b-addsaved">★ Add to Saved</button>
           <span class="vsep"></span>
           <div class="search"><input id="rec-filter" placeholder="Filter models…" spellcheck="false"></div>
+          <button class="btn m-only tb-more" data-sel="b-rec,b-stop,b-auto,b-remove,b-addsaved" data-menu="btn-monitor|b-remoff,b-clear,b-stopall" title="More actions">⋯</button>
+          <span class="m-break"></span>
+          <button class="btn m-only tb-sort" id="rec-sort" data-tab="rec">Sort ▾</button>
           <div class="msf" id="rec-msf" data-tab="rec">
             <button class="btn msf-btn">Status: All ▾</button>
             <div class="msf-menu" hidden>
               <label data-v="recording"><span class="cb"></span>Recording</label>
+                <label data-v="brec" title="Chaturbate models in a Browser recording window (saving, paused or loading)"><span class="cb"></span>Browser rec</label>
               <label data-v="online"><span class="cb"></span>Online</label>
               <label data-v="offline"><span class="cb"></span>Offline</label>
               <label data-v="private"><span class="cb"></span>Private</label>
@@ -113,9 +119,9 @@
             </div>
           </div>
           <div class="spacer"></div>
-          <button class="btn" id="b-clear">🧹 Clear Recorder</button>
-          <button class="btn danger" id="b-stopall">⏹ Stop All Downloads</button>
-          <button class="btn go" id="btn-monitor">▶ Start Monitor</button>
+          <button class="btn m-hide" id="b-clear">🧹 Clear Recorder</button>
+          <button class="btn danger m-hide" id="b-stopall">⏹ Stop All Downloads</button>
+          <button class="btn go m-hide" id="btn-monitor">▶ Start Monitor</button>
         </div>
         <div class="grid-wrap" id="rec-wrap">
           <div class="grid">
@@ -137,14 +143,18 @@
       <!-- ═══ SAVED MODELS ═══ -->
       <section class="panel" data-panel="saved">
         <div class="toolbar">
-          <span class="sel">Saved Models · view-only status watchlist</span>
+          <span class="sel m-hide">Saved Models · view-only status watchlist</span>
           <span class="count-pill" id="saved-count">0 model(s)</span>
           <span class="vsep"></span>
           <div class="search"><input id="saved-filter" placeholder="Filter models…" spellcheck="false"></div>
+          <button class="btn m-only tb-more" data-menu="b-savedadd,btn-scanner|b-links,b-export,b-import" title="More actions">⋯</button>
+          <span class="m-break"></span>
+          <button class="btn m-only tb-sort" id="saved-sort" data-tab="saved">Sort ▾</button>
           <div class="msf" id="saved-msf" data-tab="saved">
             <button class="btn msf-btn">Status: All ▾</button>
             <div class="msf-menu" hidden>
               <label data-v="recording"><span class="cb"></span>Recording</label>
+                <label data-v="brec" title="Chaturbate models in a Browser recording window (saving, paused or loading)"><span class="cb"></span>Browser rec</label>
               <label data-v="online"><span class="cb"></span>Online</label>
               <label data-v="offline"><span class="cb"></span>Offline</label>
               <label data-v="private"><span class="cb"></span>Private</label>
@@ -167,11 +177,11 @@
             </div>
           </div>
           <div class="spacer"></div>
-          <button class="btn" id="b-links">🔗 Links</button>
-          <button class="btn" id="b-export">📤 Export</button>
-          <button class="btn" id="b-import">📥 Import</button>
-          <button class="btn" id="b-savedadd">＋ Add Model to Saved</button>
-          <button class="btn go" id="btn-scanner">▶ Start Scanner</button>
+          <button class="btn m-hide" id="b-links">🔗 Links</button>
+          <button class="btn m-hide" id="b-export">📤 Export</button>
+          <button class="btn m-hide" id="b-import">📥 Import</button>
+          <button class="btn m-hide" id="b-savedadd">＋ Add Model to Saved</button>
+          <button class="btn go m-hide" id="btn-scanner">▶ Start Scanner</button>
         </div>
         <div class="grid-wrap" id="saved-wrap">
           <div class="grid">
@@ -206,6 +216,7 @@
             <button class="btn msf-btn">Status: All ▾</button>
             <div class="msf-menu" hidden>
               <label data-v="recording"><span class="cb"></span>Recording</label>
+                <label data-v="brec" title="Chaturbate models in a Browser recording window (saving, paused or loading)"><span class="cb"></span>Browser rec</label>
               <label data-v="online"><span class="cb"></span>Online</label>
               <label data-v="offline"><span class="cb"></span>Offline</label>
               <label data-v="private"><span class="cb"></span>Private</label>
@@ -232,9 +243,11 @@
             <option value="480">Quality: 480p</option>
             <option value="360">Quality: 360p</option>
           </select>
-          <button class="btn" id="player-fill"title="Fill the Player with your highest-ranked models that are online right now (up to the tile cap).">★ Fill Top Ranked</button>
-          <button class="btn" id="player-clear">🧹 Clear Player</button>
+          <button class="btn m-hide" id="player-fill" title="Fill the Player with your highest-ranked models that are online right now (up to the tile cap).">★ Fill Top Ranked</button>
+          <button class="btn m-hide" id="player-clear">🧹 Clear Player</button>
           <button class="btn" id="player-add">＋ Add Tile</button>
+          <button class="btn m-only tb-more" data-menu="player-fill,player-clear" title="More actions">⋯</button>
+          <span class="m-break"></span>
         </div>
         <div class="player-empty" id="player-empty">No tiles open. Click "＋ Add Tile" to pick a model from Recorder or Saved Models.</div>
         <div class="player-stage" id="player-stage" data-layout="grid" data-stripe="bottom" hidden>
@@ -266,7 +279,12 @@
             <div class="field"><label>API ID</label><input id="p-api-id" spellcheck="false"></div>
             <div class="field"><label>API Hash</label><input id="p-api-hash" spellcheck="false"></div>
             <div class="field"><label>Chat / Group ID</label><input id="p-group" spellcheck="false"></div>
-            <div class="field"><label>Topic ID (0 if none)</label><input id="p-topic" spellcheck="false"></div>
+            <div class="field"><label>Upload to</label>
+              <select id="p-topic-mode">
+                <option value="fixed">One fixed topic (Topic ID)</option>
+                <option value="per_model">A topic per model (auto-created)</option>
+              </select></div>
+            <div class="field" id="p-topic-field"><label>Topic ID (0 if none)</label><input id="p-topic" spellcheck="false"></div>
             <div class="field"><label>Converted .mp4 folder (empty = output/converted)</label><input id="p-conv" spellcheck="false"></div>
             <div class="field"><label>TDLib session folder (empty = Pipeline/.tdlib)</label><input id="p-sess" spellcheck="false"></div>
           </div>
@@ -317,6 +335,10 @@
             </div>
             <label class="toggle-row"><span class="switch" id="s-pw"></span>🎭 Stripchat Browser Fallback</label>
             <label class="toggle-row"><span class="switch" id="s-privacy"></span>🔒 Privacy Mode</label>
+            <div class="field" id="privacy-idle-field" style="margin:-4px 0 8px">
+              <label>Cover the screen after (seconds idle, 1–60)</label>
+              <input id="s-privacy-idle" type="number" inputmode="numeric" min="1" max="60" step="1" style="max-width:110px">
+            </div>
           </div>
           <div class="card">
             <h3>🔔 Notifications</h3>
@@ -381,7 +403,8 @@
             </div>
             <div class="vip-hint" id="s-limit-hint"></div>
             <div class="vip-hint">Same unit as the ↓/↑ meters in the header (8 Mbps ≈ 1 MB/s).
-              <b>Download</b> caps all stream traffic — recordings and Player tiles together.
+              <b>Download</b> caps all stream traffic — recordings and Player tiles together, but not
+              Browser recordings (they download in their own windows; the ↓ meter does count them).
               Live streams can't be slowed down: a cap below what your active recordings need
               makes them drop segments. <b>Upload</b> caps the Telegram upload workers combined.
               Both apply as soon as you Save.</div>
@@ -462,6 +485,51 @@
               even when switched off.</div>
           </div>
           <div class="card">
+            <h3>🎥 Browser recording</h3>
+            <div class="set-sec">
+              <div class="set-sec-h">⏺ Auto record</div>
+              <label class="toggle-row"><span class="switch" id="s-brec-auto"></span>Save as soon as a window opens</label>
+              <div class="set-sec-hint">Off: a window you open starts paused until you press
+                <b>● Start recording</b> in it. Windows opened by a model's <b>AUTO</b> always record.</div>
+            </div>
+            <div class="set-sec">
+              <div class="set-sec-h">🗕 Window</div>
+              <label class="toggle-row"><span class="switch" id="s-brec-min"></span>Open new windows minimized</label>
+              <div class="set-sec-hint">Room windows open on the taskbar and record from there; the
+                panel's <b>Show</b> button brings one up. The first time, open one to click the site's
+                age check.</div>
+            </div>
+            <div class="set-sec">
+              <div class="set-sec-h">☾ Default dim</div>
+              <div class="hrow" style="gap:10px;align-items:center">
+                <input id="s-brec-dim" type="range" min="0" max="100" step="1" style="flex:1;accent-color:var(--red)">
+                <span id="s-brec-dim-val" style="width:40px;text-align:right;font-variant-numeric:tabular-nums">0%</span>
+              </div>
+              <div class="set-sec-hint">Where every linked window's dim slider starts. You can still move
+                it in any window; saving a new value here moves the linked windows that are open.</div>
+            </div>
+            <div class="set-sec">
+              <div class="set-sec-h">💾 File size</div>
+              <div class="hrow" style="gap:10px;align-items:center">
+                <select id="s-brec-split" style="flex:1">
+                  <option value="same">Same as Max File Size</option>
+                  <option value="never">Never split (one file per show)</option>
+                  <option value="own">Split at my own size</option>
+                </select>
+                <input id="s-brec-max-mb" type="number" min="1" step="1" style="width:90px" placeholder="MB">
+                <span id="s-brec-max-mb-u" style="color:var(--text-3)">MB</span>
+              </div>
+              <div class="set-sec-hint">When a browser recording reaches this size it continues in a new
+                <b>_partNNN</b> file. Applies to the next part of recordings already running.</div>
+            </div>
+            <div class="set-sec">
+              <div class="set-sec-h">🎞 Quality</div>
+              <select id="s-brec-quality" style="width:100%"></select>
+              <div class="set-sec-hint">The best quality at or under your choice (or the room's lowest
+                if every quality is above it). Applies to windows opened after saving.</div>
+            </div>
+          </div>
+          <div class="card">
             <h3>🔌 Local API</h3>
             <div class="field"><label>API token (optional — empty = no authentication)</label>
               <input id="s-api-token" spellcheck="false" placeholder="empty = any local app may control Scr33nX">
@@ -471,6 +539,24 @@
               apps/webpages from controlling Scr33nX. The browser extension (⚙ API token
               in its popup) and the OpenClaw bot must then be given the same token.
               Applies immediately on Save.</div>
+          </div>
+          <div class="card">
+            <h3>📱 Web &amp; phone access</h3>
+            <label class="toggle-row"><span class="switch" id="s-web"></span>Open Scr33nX in a browser on this PC</label>
+            <div class="vip-hint">This PC: <span id="web-local"></span></div>
+            <label class="toggle-row" style="margin-top:8px"><span class="switch" id="s-web-lan"></span>Allow phone access (same Wi-Fi)</label>
+            <div class="vip-hint">Phone link: <span id="web-phone"></span>
+              <button class="btn" id="web-newkey" style="margin-left:6px" hidden>🔄 New code</button></div>
+            <div class="field" id="web-code-row" style="margin-top:8px" hidden>
+              <label>Choose your own access code (letters/numbers, at least 4)</label>
+              <div style="display:flex;gap:6px"><input id="web-code-input" spellcheck="false"
+                autocapitalize="characters" placeholder="e.g. ACM1899">
+                <button class="btn" id="web-code-set">Set code</button></div></div>
+            <div class="vip-hint" id="web-err"></div>
+            <div class="vip-hint">The access code is private — anyone with it on your
+              network can control Scr33nX, so don't share it. Windows may ask once to allow
+              Python on private networks: allow it. With an API token set (below), this
+              PC's link carries the key too. Apply with Save.</div>
           </div>
           <div class="card">
             <h3>🔍 System Check</h3>
@@ -543,6 +629,12 @@
 </div>
 
 <!-- generic confirm/info modal -->
+<div class="ts-bar" id="ts-bar" hidden>
+  <span id="ts-count">0 selected</span>
+  <button class="btn" id="ts-all">All</button>
+  <button class="btn-primary" id="ts-act">Actions</button>
+  <button class="btn" id="ts-clear" title="Clear selection">✕</button>
+</div>
 <div class="modal-backdrop" id="modal" hidden>
   <div class="modal">
     <h3 id="modal-title"></h3>
@@ -658,6 +750,7 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
+<div class="brec-strip" id="brec-strip" hidden></div>
 
 <script src="vendor/hls.min.js"></script>
 <script src="app.js"></script>

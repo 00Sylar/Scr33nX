@@ -853,6 +853,20 @@ class _Handler(BaseHTTPRequestHandler):
         target = qs.get("u", [None])[0]
         mode = qs.get("m", ["chaturbate"])[0]
         label = qs.get("l", [""])[0]
+        if parsed.path.startswith("/b/"):
+            # Browser recording mirror: the stream a room window already
+            # downloaded, re-served for Player tiles (no upstream request).
+            prov = _local_provider
+            if prov is None:
+                self.send_error(404)
+                return
+            try:
+                status, ctype, body = prov(parsed.path)
+            except Exception:
+                logger.exception("browser-rec mirror request failed")
+                status, ctype, body = 500, "text/plain", b"error"
+            self._send(status, ctype, body)
+            return
         if not parsed.path.startswith("/p") or not target:
             self.send_error(404)
             return
@@ -1021,10 +1035,34 @@ def wrap(url: str, user_agent: str | None = None,
     """Start the relay (once) and return a localhost URL proxying `url`.
     `mode` selects the playlist transform: "chaturbate" or "stripchat".
     `label` names the stream (e.g. "chaturbate:model") for gap reporting."""
-    global _server, _port, _user_agent
+    global _user_agent
     with _lock:
         if user_agent:
             _user_agent = user_agent
+    _ensure_server()
+    # e=1 marks the entry (master) URL; the playlists it lists are wrapped by
+    # _rewrite_playlist without it — only entry fetches are gated by cb_guard.
+    return _wrap_url(url, mode, label) + "&e=1"
+
+
+# Browser recording mirror (/b/...): fn(path) → (status, content type, body).
+_local_provider = None
+
+
+def set_local_provider(fn):
+    global _local_provider
+    _local_provider = fn
+
+
+def local_url(path: str) -> str:
+    """Loopback URL on the relay for a /b/... path (starts the relay)."""
+    _ensure_server()
+    return f"http://127.0.0.1:{_port}{path}"
+
+
+def _ensure_server():
+    global _server, _port
+    with _lock:
         if _server is None:
             _server = _QuietServer(("127.0.0.1", 0), _Handler)
             _port = _server.server_address[1]
@@ -1036,6 +1074,3 @@ def wrap(url: str, user_agent: str | None = None,
                 target=_janitor_loop, daemon=True,
                 name="relay-janitor",
             ).start()
-    # e=1 marks the entry (master) URL; the playlists it lists are wrapped by
-    # _rewrite_playlist without it — only entry fetches are gated by cb_guard.
-    return _wrap_url(url, mode, label) + "&e=1"

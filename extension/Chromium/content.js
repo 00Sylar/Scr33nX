@@ -37,6 +37,12 @@
     }
     .scr33nx-rec    { background: #e53935; }
     .scr33nx-lnkrec { background: #ff8f00; }
+    .scr33nx-brp, .scr33nx-brw {
+      padding: 4px 10px; font-size: 15px; line-height: 18px;
+      border: 2px solid #fff;
+    }
+    .scr33nx-brp    { background: #ef8f00; }
+    .scr33nx-brw    { background: #8e3a3a; }
     .scr33nx-on     { background: #2e7d32; }
     .scr33nx-idle   { background: #546e7a; }
     .scr33nx-saved  { background: rgba(0,0,0,.72); color: #ffc107;
@@ -88,6 +94,12 @@
   }
 
   function badgeFor(m) {
+    if (m.brec === 'rec')         return ['scr33nx-rec',   '● BROWSER REC',
+      `Scr33nX: browser recording ${m.name}`];
+    if (m.brec === 'paused')      return ['scr33nx-brp',   '❚❚ BROWSER REC',
+      `Scr33nX: browser recording ${m.name} — paused (not saving)`];
+    if (m.brec === 'wait')        return ['scr33nx-brw',   'BROWSER…',
+      `Scr33nX: browser recording window for ${m.name} is loading`];
     if (m.status === 'recording') return ['scr33nx-rec',   '● REC',
       `Scr33nX: recording ${m.name}`];
     if (m.linked_recording)       return ['scr33nx-lnkrec', '● REC',
@@ -106,7 +118,8 @@
   // untracked models never match.
   function matches(m, key) {
     if (!m) return false;
-    if (key === 'recording') return m.status === 'recording' || !!m.linked_recording;
+    if (key === 'recording') return m.status === 'recording' || !!m.linked_recording
+                                    || m.brec === 'rec' || m.brec === 'paused';
     if (key === 'online')    return m.status === 'online' || m.status === 'recording';
     if (key[0] === 'r')      return (m.rank | 0) === Number(key.slice(1));
     return false;

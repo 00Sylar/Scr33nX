@@ -15,6 +15,38 @@ const SITE_SHORT = { chaturbate: "CB", stripchat: "SC",
 const STATUS_TXT = { recording: "RECORDING", online: "ONLINE", offline: "OFFLINE",
                      private: "PRIVATE / TICKET", checking: "CHECKING…", error: "ERROR" };
 const STATUS_W = { recording: 0, online: 1, private: 2, checking: 3, error: 4, offline: 5 };
+// Chaturbate models with a live Browser recording show that instead of their
+// plain status (filled from the snapshot's `brec` list each tick, before render).
+let brecLive = new Map();          // lowercased name → "rec" | "wait" | "paused"
+function brecMapUpdate(list) {
+  const m = new Map();
+  for (const r of list || []) {
+    if (r.state === "recording") m.set(String(r.name).toLowerCase(), r.paused ? "paused" : "rec");
+    else if (r.state === "opening" || r.state === "loading") m.set(String(r.name).toLowerCase(), "wait");
+  }
+  brecLive = m;
+}
+const BREC_ST = { rec: ["brec", "BROWSER REC"], wait: ["brec wait", "BROWSER…"],
+                  paused: ["brec paused", "BROWSER PAUSED"] };
+function stView(site, name, status) {
+  const b = site === "chaturbate" && brecLive.get(String(name).toLowerCase());
+  if (b) return { cls: BREC_ST[b][0], txt: BREC_ST[b][1] };
+  return { cls: status, txt: STATUS_TXT[status] };
+}
+function stHtml(site, name, status) {
+  const v = stView(site, name, status);
+  return `<span class="st ${v.cls}"><span class="dot"></span><span class="st-txt">${v.txt}</span></span>`;
+}
+// Status filters: a model in a live Browser recording window matches only
+// "brec" (not "online"), like the status its row shows.
+function sfMatch(sf, site, name, status) {
+  if (!sf.size) return true;
+  const b = site === "chaturbate" && status !== "recording"
+            && brecLive.get(String(name).toLowerCase());
+  return sf.has(b ? "brec" : status);
+}
+const SF_LABEL = { brec: "Browser rec" };
+const keySite = (k) => String(k || "").replace(/^saved:/, "").split(":")[0];
 const ROW_H = 40;
 
 function parseSize(s) {
@@ -143,6 +175,25 @@ const rankFilter = { rec: 0, saved: 0 };   // 0 = all, 1-5 = "rank ≥ N", -1 = 
 // site right now — independent of the row's own status, so "Online" +
 // this still excludes a model who's ONLINE here but REC·CB elsewhere.
 const xsiteFilter = { rec: false, saved: false };
+// Status/Rank/cross-site filter picks survive page reloads (browser mode
+// reloads a backgrounded tab, which used to wipe them). Stored per browser.
+const FILTERS_KEY = "sx.filters.v1";
+let filtersRestored = null;
+try { filtersRestored = JSON.parse(localStorage.getItem(FILTERS_KEY) || "null"); } catch (_) {}
+for (const t of ["rec", "saved"]) {
+  const f = filtersRestored && filtersRestored[t];
+  if (!f) continue;
+  if (Array.isArray(f.status)) f.status.forEach(v => statusFilter[t].add(String(v)));
+  if (Number.isInteger(f.rank)) rankFilter[t] = f.rank;
+  xsiteFilter[t] = !!f.xsite;
+}
+function saveFilters() {
+  const o = {};
+  for (const t of ["rec", "saved"])
+    o[t] = { status: [...statusFilter[t]], rank: rankFilter[t], xsite: xsiteFilter[t] };
+  o.player = { status: [...playerFilter.status], rank: playerFilter.rank };
+  try { localStorage.setItem(FILTERS_KEY, JSON.stringify(o)); } catch (_) {}
+}
 
 function rankMatch(rank, rf) {
   return !rf || (rf === -1 ? !rank : rank >= rf);
@@ -191,7 +242,12 @@ async function tick() {
   try {
     const s = await API.state(logSeq, pipeSeq);
     S = s;
+    brecMapUpdate(s.brec);
     render(s);
+    if (window.SX_WEB) webPrompt(s.prompt || "");
+    tsBar();
+    playerReconcile(s.player);
+    renderBrec(s.brec);
   } catch (e) { console.error("[tick] state()/render() failed:", e); }
   fetching = false;
 }
@@ -263,7 +319,7 @@ function render(s) {
   renderLog(s.log, s.log_seq);
   renderPipe(s.pipe);
   setTxtId("saved-count", `${s.saved_count.toLocaleString()} model(s)`);
-  privacyApply(s.privacy);
+  privacyApply(s.privacy, s.privacy_idle);
 }
 
 function setToggleBtn(btn, on, offText, onText) {
@@ -275,34 +331,43 @@ function setToggleBtn(btn, on, offText, onText) {
 
 let _dashHtml = "";
 function renderDash(d) {
-  setTxtId("dash-live", `${d.all.recording} LIVE`);
+  // LIVE = normal recordings + Browser recording windows.
+  setTxtId("dash-live", `${d.all.recording + (d.all.browser || 0)} LIVE`);
   setTxtId("dash-total", `${d.all.total} models`);
+  const cells = (c) => {
+    const br = c.browser || 0;
+    return `
+        <span class="c ${c.recording ? "rec" : "dim"}">${c.recording}</span>
+        <span class="c ${br ? "br" : "dim"}">${br}</span>
+        <span class="c ${c.online ? "on" : "dim"}">${c.online}</span>
+        <span class="c off">${c.offline}</span>`;
+  };
+  const w = (n, t) => Math.max(n / t * 100, n ? 6 : 0);
   let html = "";
   for (const [chip, c] of Object.entries(d.sites)) {
     if (!c.total) continue;
-    const rw = Math.max(c.recording / c.total * 100, c.recording ? 6 : 0);
-    const ow = Math.max(c.online / c.total * 100, c.online ? 6 : 0);
     html += `
-      <div class="dash-row"><span class="chip">${chip}</span>
-        <span class="c ${c.recording ? "rec" : "dim"}">${c.recording}</span>
-        <span class="c ${c.online ? "on" : "dim"}">${c.online}</span>
-        <span class="c off">${c.offline}</span></div>
-      <div class="bar"><i class="rec" style="width:${rw}%"></i><i class="on" style="width:${ow}%"></i></div>`;
+      <div class="dash-row"><span class="chip">${chip}</span>${cells(c)}</div>
+      <div class="bar"><i class="rec" style="width:${w(c.recording, c.total)}%"></i><i class="br" style="width:${w(c.browser || 0, c.total)}%"></i><i class="on" style="width:${w(c.online, c.total)}%"></i></div>`;
   }
   html += `
-    <div class="dash-row all"><span class="chip">ALL</span>
-      <span class="c ${d.all.recording ? "rec" : "dim"}">${d.all.recording}</span>
-      <span class="c ${d.all.online ? "on" : "dim"}">${d.all.online}</span>
-      <span class="c off">${d.all.offline}</span></div>`;
+    <div class="dash-row all"><span class="chip">ALL</span>${cells(d.all)}</div>`;
   if (html !== _dashHtml) { _dashHtml = html; $("dash-rows").innerHTML = html; }
 }
 
 /* ══ recorder table ══ */
+// Sort by the status the row shows: Browser recordings sit right after normal
+// recordings (saving, then paused, then loading), not among ONLINE.
+const BREC_W = { rec: 0.25, paused: 0.5, wait: 0.75 };
+function statusW(m) {
+  const b = keySite(m.key || m.site) === "chaturbate" && brecLive.get(String(m.name).toLowerCase());
+  return b && m.status !== "recording" ? BREC_W[b] : (STATUS_W[m.status] ?? 9);
+}
 function cmpModels(a, b, col, dir) {
   let x, y;
   switch (col) {
     case "rank":   x = a.rank; y = b.rank; break;
-    case "status": x = STATUS_W[a.status]; y = STATUS_W[b.status]; break;
+    case "status": x = statusW(a); y = statusW(b); break;
     case "size":   x = parseSize(a.size); y = parseSize(b.size); break;
     case "auto":   x = a.auto ? 0 : 1; y = b.auto ? 0 : 1; break;
     case "saved":  x = a.saved ? 0 : 1; y = b.saved ? 0 : 1; break;
@@ -318,7 +383,7 @@ function computeRecView(models) {
   const sf = statusFilter.rec;
   const rf = rankFilter.rec;
   const list = models.filter(m =>
-    (!f || m.name.includes(f)) && (sf.size === 0 || sf.has(m.status))
+    (!f || m.name.includes(f)) && sfMatch(sf, m.site, m.name, m.status)
     && rankMatch(m.rank, rf));
   const bySite = new Map();
   for (const m of list) {
@@ -335,7 +400,7 @@ function recRowHtml(m) {
     <span class="cb" data-cb="${esc(m.key)}"></span>
     <span class="name">${esc(m.name)}${lnkHtml(m.aka, m.status)}</span>
     <span class="stars" data-stars="${esc(m.key)}" data-rank="${m.rank}">${starsHtml(m.rank)}</span>
-    <span class="st ${m.status}"><span class="dot"></span><span class="st-txt">${STATUS_TXT[m.status]}</span></span>
+    ${stHtml(keySite(m.key), m.name, m.status)}
     <span class="file">${esc(m.file || "—")}</span>
     <span class="size">${esc(m.size || "—")}</span>
     <span class="switch ${m.auto ? "on" : ""}" data-auto="${esc(m.key)}" title="Auto-record"></span>
@@ -387,15 +452,16 @@ function renderRec(models) {
     // (A row's cached sig is dropped by the click handlers that edit the DOM
     // optimistically, so the next tick re-syncs it from the snapshot.)
     const wantLnk = lnkHtml(m.aka, m.status);
-    const rsig = `${m.status}|${m.file}|${m.size}|${m.auto ? 1 : 0}|${m.rank}|${m.saved ? 1 : 0}|`
+    const stv = stView(keySite(key), m.name, m.status);
+    const rsig = `${m.status}|${stv.txt}|${m.file}|${m.size}|${m.auto ? 1 : 0}|${m.rank}|${m.saved ? 1 : 0}|`
       + `${sel.rec.has(key) ? 1 : 0}|${checked.rec.has(key) ? 1 : 0}|${wantLnk}`;
     if (el._sig === rsig) continue;
     el._sig = rsig;
     el.classList.toggle("recording", m.status === "recording");
     el.classList.toggle("selected", sel.rec.has(key));
     const st = el.querySelector(".st");
-    st.className = `st ${m.status}`;
-    st.querySelector(".st-txt").textContent = STATUS_TXT[m.status];
+    st.className = `st ${stv.cls}`;
+    st.querySelector(".st-txt").textContent = stv.txt;
     setText(el, ".file", m.file || "—");
     setText(el, ".size", m.size || "—");
     el.querySelector(".switch").classList.toggle("on", m.auto);
@@ -435,6 +501,12 @@ function updateSortArrows(headId, st) {
     el.classList.toggle("on", on);
     el.querySelector("i").textContent = on ? (st.dir > 0 ? "↑" : "↓") : "↕";
   });
+  // Phone toolbar: the Sort chip stands in for the (hidden) column headers.
+  const chip = $(headId.replace("-head", "-sort"));
+  const cur = document.querySelector(`#${headId} .sortable[data-col="${st.col}"]`);
+  if (chip && cur) {
+    chip.textContent = `Sort: ${cur.firstChild.textContent.trim()} ${st.dir > 0 ? "↑" : "↓"} ▾`;
+  }
 }
 
 /* ══ saved table (virtualized) ══ */
@@ -457,7 +529,7 @@ function rebuildSavedDisplay() {
     const stat = stMap[it.sid];
     const status = stat ? stat[0] : "offline";
     if (f && !it.name.toLowerCase().includes(f)) continue;
-    if (sf.size && !sf.has(status)) continue;
+    if (!sfMatch(sf, it.site, it.name, status)) continue;
     if (!rankMatch(it.rank, rf)) continue;
     if (hideXRec && it.aka && it.aka.length && linkedState(it.aka).rec.length) continue;
     items.push({ ...it, status, file: stat ? stat[1] : "", size: stat ? stat[2] : "" });
@@ -494,7 +566,7 @@ function savedRowHtml(it, top) {
     <span class="cb ${checked.saved.has(it.sid) ? "on" : ""}" data-cb="${esc(it.sid)}"></span>
     <span class="name">${esc(it.name)}${lnkHtml(it.aka, it.status)}</span>
     <span class="stars" data-stars="${esc(it.sid)}" data-rank="${it.rank}">${starsHtml(it.rank)}</span>
-    <span class="st ${it.status}"><span class="dot"></span><span class="st-txt">${STATUS_TXT[it.status]}</span></span>
+    ${stHtml(keySite(it.sid), it.name, it.status)}
     <span class="file">${esc(it.file || "—")}</span>
     <span class="size">${esc(it.size || "—")}</span>
   </div>`;
@@ -583,9 +655,25 @@ async function loadPipeFields() {
   $("p-api-hash").value = p.api_hash || "";
   $("p-group").value = p.group_id || "";
   $("p-topic").value = p.topic_id || "0";
+  $("p-topic-mode").value = p.topic_mode === "per_model" ? "per_model" : "fixed";
+  syncTopicMode();
   $("p-conv").value = p.converted_dir || "";
   $("p-sess").value = p.session_dir || "";
 }
+
+/* Per-model mode creates topics itself, so the fixed Topic ID is irrelevant. */
+function syncTopicMode() {
+  $("p-topic-field").hidden = $("p-topic-mode").value === "per_model";
+}
+// Saves on change: easy to miss the Save button, and the mode is read per
+// upload, so a running pipeline switches from its next file.
+$("p-topic-mode").addEventListener("change", async () => {
+  syncTopicMode();
+  const mode = $("p-topic-mode").value;
+  await API.pipeline_save({ topic_mode: mode });
+  toast(mode === "per_model" ? "Uploads now go to a topic per model."
+                             : "Uploads now go to the fixed topic.");
+});
 
 $("b-pipe").addEventListener("click", () => API.pipeline_toggle());
 $("stage-convert").addEventListener("click", () =>
@@ -596,6 +684,7 @@ $("b-pipesave").addEventListener("click", async () => {
   await API.pipeline_save({
     api_id: $("p-api-id").value, api_hash: $("p-api-hash").value,
     group_id: $("p-group").value, topic_id: $("p-topic").value,
+    topic_mode: $("p-topic-mode").value,
     converted_dir: $("p-conv").value, session_dir: $("p-sess").value,
   });
   toast("Pipeline settings saved.");
@@ -612,6 +701,16 @@ $("b-reauth").addEventListener("click", async () => {
     toast(r.msg || r.error, !r.ok);
   }
 });
+
+/* Browser mode: the desktop window gets the Telegram prompt pushed via
+   evaluate_js; a browser can't be pushed to, so state() carries it instead. */
+let webPromptShown = "";
+function webPrompt(label) {
+  if (!label) { webPromptShown = ""; return; }
+  if (label === webPromptShown) return;
+  webPromptShown = label;
+  UI.pipePrompt(label);
+}
 
 /* Telegram OTP / 2FA prompt (called from Python via evaluate_js). */
 window.UI = {
@@ -639,7 +738,12 @@ const WIZ_STEPS = [
   { t: "Destination", body: () => `
       <div class="field"><label>Chat / Group ID (e.g. -1001234567890)</label>
         <input id="w-group" value="${esc($("p-group").value)}"></div>
-      <div class="field"><label>Topic ID (0 if none)</label>
+      <div class="field"><label>Upload to</label>
+        <select id="w-topic-mode">
+          <option value="fixed" ${$("p-topic-mode").value === "fixed" ? "selected" : ""}>One fixed topic (Topic ID)</option>
+          <option value="per_model" ${$("p-topic-mode").value === "per_model" ? "selected" : ""}>A topic per model (auto-created)</option>
+        </select></div>
+      <div class="field"><label>Topic ID (0 if none — ignored for a topic per model)</label>
         <input id="w-topic" value="${esc($("p-topic").value || "0")}"></div>
       <div class="field"><label>Converted .mp4 folder (optional)</label>
         <input id="w-conv" value="${esc($("p-conv").value)}"></div>` },
@@ -665,7 +769,7 @@ function wizShow() {
 function wizCollect() {
   for (const [id, k] of [["w-api-id", "api_id"], ["w-api-hash", "api_hash"],
                          ["w-group", "group_id"], ["w-topic", "topic_id"],
-                         ["w-conv", "converted_dir"]]) {
+                         ["w-topic-mode", "topic_mode"], ["w-conv", "converted_dir"]]) {
     const el = $(id);
     if (el) wizData[k] = el.value;
   }
@@ -678,8 +782,9 @@ $("wiz-next").addEventListener("click", async () => {
   await API.pipeline_save(wizData);
   for (const [k, id] of [["api_id", "p-api-id"], ["api_hash", "p-api-hash"],
                          ["group_id", "p-group"], ["topic_id", "p-topic"],
-                         ["converted_dir", "p-conv"]])
+                         ["topic_mode", "p-topic-mode"], ["converted_dir", "p-conv"]])
     if (wizData[k] !== undefined) $(id).value = wizData[k];
+  syncTopicMode();
   if (startNow) {
     await API.pipeline_stage(null, true);
     if (!(S && S.pipe.running)) await API.pipeline_toggle();
@@ -720,6 +825,7 @@ async function loadSettings() {
   updateDiskDim();
   setSwitch("s-pw", s.playwright_fallback_enabled);
   setSwitch("s-privacy", s.privacy_mode_enabled);
+  $("s-privacy-idle").value = s.privacy_idle_secs || 3;
   const b = await API.browsers();
   const bs = $("s-browser");
   let opts = `<option value="">Ask each time</option><option value="system">System default</option>`;
@@ -737,6 +843,9 @@ async function loadSettings() {
   $("s-ul-limit").value = s.ul_limit_mbps || 0;
   updateLimitHint();
   $("s-api-token").value = s.api_token || "";
+  setSwitch("s-web", s.web_ui_enabled);
+  setSwitch("s-web-lan", s.web_ui_lan);
+  renderWebUrls(s.web_urls || {}, s.web_error || "");
   $("s-proxy-default").value = s.proxy_default || "";
   document.querySelectorAll(".s-proxy-site").forEach(i => {
     i.value = (s.proxies || {})[i.dataset.site] || "";
@@ -749,6 +858,16 @@ async function loadSettings() {
   $("s-cbg-proxy").value = s.cb_guard_fallback_proxy || "";
   setSwitch("s-cbt", s.cb_throttle_enabled);
   $("s-cbt-rate").value = s.cb_throttle_per_min;
+  setSwitch("s-brec-auto", s.brec_autostart !== false);
+  setSwitch("s-brec-min", !!s.brec_minimized);
+  $("s-brec-dim").value = s.brec_dim || 0;
+  $("s-brec-dim-val").textContent = (s.brec_dim || 0) + "%";
+  $("s-brec-quality").innerHTML = s.quality_options.map(o =>
+    `<option value="${o.height}" ${o.height === (s.brec_quality || 0) ? "selected" : ""}>${esc(o.label)}</option>`).join("");
+  const bmb = s.brec_max_mb ?? -1;
+  $("s-brec-split").value = bmb < 0 ? "same" : bmb === 0 ? "never" : "own";
+  $("s-brec-max-mb").value = bmb > 0 ? bmb : 1024;
+  brecSplitUi();
   updateCbgDim();
   refreshCbGuard();
   playerMaxTiles = s.max_player_tiles;
@@ -757,6 +876,41 @@ async function loadSettings() {
   loadVip();
 }
 function setSwitch(id, on) { $(id).classList.toggle("on", !!on); }
+
+/* Settings → Web & phone access: show the links to open. */
+function renderWebUrls(u, err) {
+  const lnk = (url) => url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>` : "";
+  $("web-local").innerHTML = lnk(u.local);
+  $("web-phone").innerHTML = u.phone
+    ? `${lnk(u.phone_short || u.phone)} &nbsp;·&nbsp; code <b class="web-code">${esc(u.code || "")}</b>
+       <br><small>The phone asks for the code once, then remembers it. Or open the
+       one-step link: ${lnk(u.phone)}</small>`
+    : "<i>Switch on phone access and Save to get the link.</i>";
+  $("web-newkey").hidden = !u.phone;
+  $("web-code-row").hidden = !u.phone;
+  $("web-err").textContent = err ? `⚠ ${err}` : "";
+}
+$("web-code-set").addEventListener("click", async () => {
+  const r = await API.web_set_code($("web-code-input").value);
+  if (!r.ok) { toast(r.error, true); return; }
+  $("web-code-input").value = "";
+  setTimeout(async () => {
+    const s = await API.get_settings();
+    renderWebUrls(s.web_urls || {}, s.web_error || "");
+    toast(`Access code set to ${r.code}. Phones signed in with the old code must enter the new one.`);
+  }, 800);
+});
+$("web-newkey").addEventListener("click", () => {
+  modal("New access code", "Make a new access code? Phones signed in with the old code must enter the new one.",
+        "Make new code", async () => {
+    const r = await API.web_new_key();
+    if (r.ok) setTimeout(async () => {
+      const s = await API.get_settings();
+      renderWebUrls(s.web_urls || {}, s.web_error || "");
+      toast("New access code ready.");
+    }, 800);
+  });
+});
 function updateNotifDim() {
   $("notif-types").classList.toggle("disabled", !$("s-notif").classList.contains("on"));
 }
@@ -829,9 +983,31 @@ $("vip-list").addEventListener("click", async (e) => {
 });
 
 $("s-pick").addEventListener("click", async () => {
+  if (window.SX_WEB) {                          // no PC folder dialog from a browser
+    askText("Output folder", "Full folder path on the PC running Scr33nX:",
+            (v) => { if (v) $("s-output").value = v; });
+    $("prompt-input").value = $("s-output").value;
+    return;
+  }
   const r = await API.pick_folder($("s-output").value);
   if (r.path) $("s-output").value = r.path;
 });
+$("s-brec-dim").addEventListener("input", (e) => {
+  $("s-brec-dim-val").textContent = e.target.value + "%";
+});
+// Browser recording file size: the MB box only matters for "own size".
+function brecSplitUi() {
+  const own = $("s-brec-split").value === "own";
+  $("s-brec-max-mb").style.display = own ? "" : "none";
+  $("s-brec-max-mb-u").style.display = own ? "" : "none";
+}
+function brecMaxMb() {
+  const mode = $("s-brec-split").value;
+  if (mode === "same") return -1;
+  if (mode === "never") return 0;
+  return Math.max(1, parseInt($("s-brec-max-mb").value, 10) || 1024);
+}
+$("s-brec-split").addEventListener("change", brecSplitUi);
 $("s-save").addEventListener("click", async () => {
   const r = await API.save_settings({
     output_dir: $("s-output").value,
@@ -853,6 +1029,7 @@ $("s-save").addEventListener("click", async () => {
     low_disk_resume_gb: $("s-disk-resume").value,
     playwright_fallback_enabled: $("s-pw").classList.contains("on"),
     privacy_mode_enabled: $("s-privacy").classList.contains("on"),
+    privacy_idle_secs: $("s-privacy-idle").value,
     preferred_browser: $("s-browser").value,
     preview_mode: $("s-pmode").value,
     preview_engine: $("s-pengine").value,
@@ -862,6 +1039,8 @@ $("s-save").addEventListener("click", async () => {
     dl_limit_mbps: $("s-dl-limit").value,
     ul_limit_mbps: $("s-ul-limit").value,
     api_token: $("s-api-token").value,
+    web_ui_enabled: $("s-web").classList.contains("on"),
+    web_ui_lan: $("s-web-lan").classList.contains("on"),
     proxy_default: $("s-proxy-default").value,
     proxies: Object.fromEntries([...document.querySelectorAll(".s-proxy-site")]
       .map(i => [i.dataset.site, i.value])),
@@ -873,6 +1052,11 @@ $("s-save").addEventListener("click", async () => {
     cb_guard_fallback_proxy: $("s-cbg-proxy").value,
     cb_throttle_enabled: $("s-cbt").classList.contains("on"),
     cb_throttle_per_min: $("s-cbt-rate").value,
+    brec_autostart: $("s-brec-auto").classList.contains("on"),
+    brec_minimized: $("s-brec-min").classList.contains("on"),
+    brec_dim: $("s-brec-dim").value,
+    brec_quality: $("s-brec-quality").value,
+    brec_max_mb: brecMaxMb(),
   });
   refreshCbGuard();
   playerMaxTiles = Number($("s-player-max").value) || playerMaxTiles;
@@ -1008,6 +1192,7 @@ document.addEventListener("click", (e) => {
     else checked[tab].add(key);
     cb.classList.toggle("on", checked[tab].has(key));
     updateSelLabel();
+    tsBar();
     return;
   }
 
@@ -1045,6 +1230,11 @@ document.addEventListener("click", (e) => {
   if (row) {
     const tab = row.dataset.tab === "saved" ? "saved" : "rec";
     const key = row.dataset.key;
+    if (isTouchUI() && checked[tab].size) {        // selection mode: tap toggles
+      if (checked[tab].has(key)) checked[tab].delete(key); else checked[tab].add(key);
+      tsRepaint(tab);
+      return;
+    }
     const order = visibleOrder(tab);
     if (e.shiftKey && anchor[tab]) {
       const a = order.indexOf(anchor[tab]), b = order.indexOf(key);
@@ -1136,8 +1326,172 @@ document.addEventListener("mouseup", () => {
   mq = null; mqStart = null;
 });
 
+/* ══ touch multi-select (Google Photos style) ══════════════════════════════
+   Phones/tablets only. Hold a row ~0.35 s to start selecting it, then keep
+   your finger down and slide up/down: every row between where you started
+   and your finger is selected (slide back to un-select). Near the top/bottom
+   edge the list scrolls by itself. Holding a row that's already checked
+   un-selects instead. While anything is checked, a plain tap toggles a row.
+   Works on the `checked` set, so REC / Stop / Remove / Actions apply to it. */
+const isTouchUI = () => matchMedia("(pointer: coarse)").matches;
+const TS = { timer: 0, active: false, tab: null, wrap: null, anchor: -1, last: -1,
+             target: true, base: null, x: 0, y: 0, sx: 0, sy: 0, raf: 0 };
+
+function tsRowAt(tab, x, y) {
+  const el = document.elementFromPoint(x, y);
+  const r = el && el.closest(".row[data-key]");
+  if (!r || (r.dataset.tab === "saved" ? "saved" : "rec") !== tab) return -1;
+  return visibleOrder(tab).indexOf(r.dataset.key);
+}
+function tsApply(cur) {
+  if (cur < 0 || cur === TS.last) return;
+  TS.last = cur;
+  const order = visibleOrder(TS.tab);
+  const set = new Set(TS.base);
+  for (let i = Math.min(TS.anchor, cur); i <= Math.max(TS.anchor, cur); i++) {
+    if (TS.target) set.add(order[i]); else set.delete(order[i]);
+  }
+  checked[TS.tab] = set;
+  tsRepaint(TS.tab);
+}
+function tsRepaint(tab) {
+  if (tab === "rec") {
+    for (const [key, el] of rowEls) {
+      const cb = el.querySelector(".cb");
+      if (cb) cb.classList.toggle("on", checked.rec.has(key));
+      el._sig = null;
+    }
+    updateSelLabel();
+  } else {
+    $("saved-viewport")._lastHtml = "";
+    renderSavedWindow();
+  }
+  tsBar();
+}
+function tsEnd() {
+  clearTimeout(TS.timer); TS.timer = 0;
+  clearInterval(TS.raf); TS.raf = 0;
+  if (TS.active) {
+    // Swallow the click some browsers send after the hold — but only briefly,
+    // since many don't send one and the flag would eat the next real tap.
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 400);
+  }
+  TS.active = false;
+  document.body.classList.remove("ts-selecting");
+}
+function tsScrollTick() {
+  if (!TS.active) return;
+  const r = TS.wrap.getBoundingClientRect(), edge = 70;
+  let dy = 0;
+  if (TS.y < r.top + edge) dy = -Math.ceil((r.top + edge - TS.y) / 4);
+  else if (TS.y > r.bottom - edge) dy = Math.ceil((TS.y - (r.bottom - edge)) / 4);
+  if (dy) {
+    TS.wrap.scrollTop += dy;
+    if (TS.tab === "saved") renderSavedWindow();   // virtualized: paint new rows now
+    tsApply(tsRowAt(TS.tab, TS.x, Math.min(Math.max(TS.y, r.top + 2), r.bottom - 2)));
+  }
+}
+
+document.addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 1) { tsEnd(); return; }
+  const row = e.target.closest(".row[data-key]");
+  const wrap = row && row.closest(".grid-wrap");
+  if (!wrap || e.target.closest(".switch, .stars, .lnk, button, input, select")) return;
+  // Starting on the checkbox column selects right away (no hold): that strip
+  // is for selecting, so a drag there selects instead of scrolling.
+  const onCb = !!e.target.closest(".cb");
+  const t = e.touches[0];
+  const tab = row.dataset.tab === "saved" ? "saved" : "rec";
+  Object.assign(TS, { tab, wrap, sx: t.clientX, sy: t.clientY, x: t.clientX, y: t.clientY });
+  // Listen on the touched element itself: the lists redraw rows while you
+  // select, which detaches it — a detached node still gets its own touch
+  // events, but they no longer bubble up to document.
+  const tgt = e.target;
+  const off = () => {
+    tgt.removeEventListener("touchmove", tsMove);
+    tgt.removeEventListener("touchend", off);
+    tgt.removeEventListener("touchcancel", off);
+    tsEnd();
+  };
+  tgt.addEventListener("touchmove", tsMove, { passive: false });
+  tgt.addEventListener("touchend", off);
+  tgt.addEventListener("touchcancel", off);
+  clearTimeout(TS.timer);
+  TS.timer = setTimeout(() => {
+    TS.timer = 0;
+    const idx = visibleOrder(tab).indexOf(row.dataset.key);
+    if (idx < 0) return;
+    TS.active = true;
+    TS.base = new Set(checked[tab]);
+    TS.anchor = idx; TS.last = -1;
+    TS.target = !checked[tab].has(row.dataset.key);
+    document.body.classList.add("ts-selecting");
+    if (navigator.vibrate && !onCb) navigator.vibrate(15);
+    tsApply(idx);
+    TS.raf = setInterval(tsScrollTick, 16);   // edge auto-scroll, ~60 fps
+  }, onCb ? 0 : 350);
+}, { passive: true });
+
+function tsMove(e) {
+  const t = e.touches[0];
+  if (!t) return;
+  if (TS.timer && Math.hypot(t.clientX - TS.sx, t.clientY - TS.sy) > 10) {
+    clearTimeout(TS.timer); TS.timer = 0;          // it's a scroll, not a hold
+  }
+  if (!TS.active) return;
+  e.preventDefault();                               // hold-drag selects, doesn't scroll
+  TS.x = t.clientX; TS.y = t.clientY;
+  tsApply(tsRowAt(TS.tab, TS.x, TS.y));
+}
+
+// The hold that starts a selection must not also open the long-press menu.
+document.addEventListener("contextmenu", (e) => {
+  if (TS.menu || !isTouchUI() || !e.target.closest(".grid-wrap .row[data-key]")) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+
+/* Floating bar while rows are checked on a touch screen. */
+function tsTab() {
+  return activeTab === "recorder" ? "rec" : activeTab === "saved" ? "saved" : null;
+}
+function tsBar() {
+  const tab = tsTab();
+  const n = tab ? checked[tab].size : 0;
+  const bar = $("ts-bar");
+  const show = isTouchUI() && n > 0;
+  if (bar.hidden === !show && (!show || bar._n === n)) return;
+  bar.hidden = !show;
+  bar._n = n;
+  if (show) $("ts-count").textContent = `${n} selected`;
+}
+$("ts-clear").addEventListener("click", () => {
+  const tab = tsTab(); if (!tab) return;
+  checked[tab].clear(); tsRepaint(tab);
+});
+$("ts-all").addEventListener("click", () => {
+  const tab = tsTab(); if (!tab) return;
+  for (const k of visibleOrder(tab)) checked[tab].add(k);
+  tsRepaint(tab);
+});
+$("ts-act").addEventListener("click", (e) => {
+  const tab = tsTab(); if (!tab) return;
+  // Reuse the row menu (the same one right-click opens) on any visible row:
+  // with rows checked it acts on all of them.
+  const row = document.querySelector(
+    `.panel.active .row[data-key][data-tab="${tab === "saved" ? "saved" : "rec"}"]`);
+  if (!row) return;
+  const b = e.currentTarget.getBoundingClientRect();
+  e.stopPropagation();
+  TS.menu = true;                       // let this one past the long-press blocker
+  try {
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true,
+      clientX: Math.max(8, b.left - 120), clientY: Math.max(60, b.top - 260) }));
+  } finally { TS.menu = false; }
+});
+
 /* ══ context menus ══ */
-function closeCtx() { const c = $("ctx"); c.hidden = true; c.innerHTML = ""; }
+function closeCtx() { const c = $("ctx"); c.hidden = true; c.innerHTML = ""; c.classList.remove("roomy"); }
 
 const menuActions = new Map();
 let actSeq = 0;
@@ -1163,6 +1517,7 @@ function showMenu(items, x, y) {
     return h;
   })(tagged);
   const c = $("ctx");
+  c.classList.remove("roomy");
   c.innerHTML = html;
   c.hidden = false;
   const mw = c.offsetWidth, mh = c.offsetHeight;
@@ -1266,8 +1621,10 @@ function tileContextItems(t) {
     return [
       closeItem, "hr",
       { label: `▶  Start Recording  ${m.name}`,
-        action: () => confirmCrossSiteRec(keys, () => API.record(keys, true)) },
+        action: () => confirmCrossSiteRec(keys, () => recKeys(keys, true)) },
       { label: "⏹  Stop Recording", action: () => API.record(keys, false) },
+      m.site === "chaturbate"
+        ? { label: "🎥  Browser Record", action: () => browserRec(keys) } : null,
       { label: `${m.auto ? "☑" : "☐"}  Auto-Record`, action: () => API.toggle_auto(keys) },
       { label: `🎞  Max Quality  (${m.q ? m.q + "p" : "Default"})`, sub: qualitySub(keys, m.q) },
       "hr",
@@ -1345,8 +1702,10 @@ document.addEventListener("contextmenu", (e) => {
     const m = (S.models || []).find(x => x.key === k0);
     const items = single ? [
       { label: `▶  Start Recording  ${m.name}`,
-        action: () => confirmCrossSiteRec(keys, () => API.record(keys, true)) },
+        action: () => confirmCrossSiteRec(keys, () => recKeys(keys, true)) },
       { label: "⏹  Stop Recording", action: () => API.record(keys, false) },
+      m.site === "chaturbate"
+        ? { label: "🎥  Browser Record", action: () => browserRec(keys) } : null,
       { label: `${m.auto ? "☑" : "☐"}  Auto-Record`, action: () => API.toggle_auto(keys) },
       { label: `🎞  Max Quality  (${m.q ? m.q + "p" : "Default"})`, sub: qualitySub(keys, m.q) },
       "hr",
@@ -1371,8 +1730,10 @@ document.addEventListener("contextmenu", (e) => {
       ...checkHelpers(tab),
     ] : [
       { label: `▶  Start Recording  (${n} selected)`,
-        action: () => confirmCrossSiteRec(keys, () => API.record(keys, true)) },
+        action: () => confirmCrossSiteRec(keys, () => recKeys(keys, true)) },
       { label: `⏹  Stop Recording  (${n} selected)`, action: () => API.record(keys, false) },
+      keys.some(k => k.startsWith("chaturbate:"))
+        ? { label: `🎥  Browser Record  (${n} selected)`, action: () => browserRec(keys) } : null,
       { label: `☑  Toggle AUTO  (${n} selected)`, action: () => API.toggle_auto(keys) },
       { label: `🎞  Max Quality  (${n} selected)`, sub: qualitySub(keys, null) },
       { label: `⭐  Set Rank  (${n} selected)`, sub: rankSub(keys, false) },
@@ -1406,6 +1767,8 @@ document.addEventListener("contextmenu", (e) => {
       ...savedRecAutoItems(keys, ""),
       { label: "▶  Preview", action: () => doPreview(it.name, it.site) },
       { label: "▶  Add to Player", action: () => addPlayerTile(it.name, it.site) },
+      liveNow && it.site === "chaturbate"
+        ? { label: "🎥  Browser Record", action: () => browserRec(keys) } : null,
       "hr",
       { label: "🔗  Copy Model URL", action: () => API.copy_urls(keys, true, false) },
       { label: "🌐  Open in Browser", action: () => openBrowser(keys, true, false) },
@@ -1430,6 +1793,8 @@ document.addEventListener("contextmenu", (e) => {
             .filter(Boolean)
             .map(it => ({ name: it.name, site: it.site })));
         } },
+      keys.some(k => k.startsWith("saved:chaturbate:"))
+        ? { label: `🎥  Browser Record  (${n})`, action: () => browserRec(keys) } : null,
       "hr",
       { label: `🌐  Open in Browser  (${n})`, action: () => openBrowser(keys, true, false) },
       { label: `🌐  Open in Browser (choose…)  (${n})`, action: () => openBrowser(keys, true, true) },
@@ -1562,8 +1927,10 @@ function patchPreviewControls() {
     badge.className = `st ${st}`;
     badge.querySelector(".st-txt").textContent = STATUS_TXT[st];
   }
-  $("player-rec").disabled = st !== "online";
-  $("player-stop").disabled = st !== "recording";
+  const brecOn = previewModel && previewModel.site === "chaturbate"
+                 && brecLive.has(String(previewModel.name).toLowerCase());
+  $("player-rec").disabled = st !== "online" || brecOn;
+  $("player-stop").disabled = st !== "recording" && !brecOn;
 }
 $("player-rec").addEventListener("click", () => {
   if (previewModel) recControl(previewModel.name, previewModel.site, true);
@@ -1593,6 +1960,11 @@ let playerPickerList = [];
 // "+ Add Tile" picker list, so what you filter is what you see and what you
 // can add. Tab-persistent: it survives closing/reopening the picker.
 const playerFilter = { status: new Set(), rank: 0 };
+if (filtersRestored && filtersRestored.player) {
+  const f = filtersRestored.player;
+  if (Array.isArray(f.status)) f.status.forEach(v => playerFilter.status.add(String(v)));
+  if (Number.isInteger(f.rank)) playerFilter.rank = f.rank;
+}
 let playerPending = new Set();       // tileIds with an in-flight preview_embedded() call
 let playerCooldownUntil = new Map(); // tileId -> ms timestamp; skip auto-retry until then
 let playerTileErr = new Map();       // tileId -> short error text shown on the tile
@@ -1814,7 +2186,7 @@ function tileHtml(t) {
         <button class="btn rec tile-recbtn" data-tile-rec="${t.id}"${st === "online" ? "" : " disabled"}>▶ REC</button>
         <button class="btn tile-stopbtn" data-tile-stop="${t.id}"${st === "recording" ? "" : " disabled"}>⏹ Stop</button>
         <label class="tile-auto${am ? "" : " na"}" title="${am ? "Auto-record when online" : "Add to Recorder to enable Auto-Record"}"><span class="switch${am && am.auto ? " on" : ""}"${am ? ` data-auto="${esc(t.key.toLowerCase())}"` : ""}></span>AUTO</label>
-        <span class="st ${st}"><span class="dot"></span><span class="st-txt">${STATUS_TXT[st]}</span></span>
+        ${stHtml(t.site, t.name, st)}
       </div>
       <div class="tile-actions" data-phase2-slot></div>
     </div>`;
@@ -1855,7 +2227,7 @@ function tileMatchesFilter(t, opts) {
     const prev = playerTileEls.get(t.id);
     if (prev) return !prev.classList.contains("is-filtered");
   }
-  return (sf.size === 0 || sf.has(st))
+  return sfMatch(sf, t.site, t.name, st)
     && rankMatch(rankInfoFor(t.name, t.site).rank, rf);
 }
 
@@ -1979,13 +2351,14 @@ function patchPlayerStatuses() {
       const { key: rkey, rank } = rankInfoFor(t.name, t.site);
       const am = modelByKey(t.key.toLowerCase());
       const want = lnkHtml(akaOf(t.name, t.site), st);
-      const psig = `${st}|${rkey}|${rank}|${am ? (am.auto ? 2 : 1) : 0}|${want}`;
+      const stv = stView(t.site, t.name, st);
+      const psig = `${st}|${stv.txt}|${rkey}|${rank}|${am ? (am.auto ? 2 : 1) : 0}|${want}`;
       if (tel._ps !== psig) {
         tel._ps = psig;
         const el = tel.querySelector(".st");
         if (el) {
-          el.className = `st ${st}`;
-          el.querySelector(".st-txt").textContent = STATUS_TXT[st];
+          el.className = `st ${stv.cls}`;
+          el.querySelector(".st-txt").textContent = stv.txt;
         }
         const recBtn = tel.querySelector(`[data-tile-rec="${t.id}"]`);
         if (recBtn) recBtn.disabled = st !== "online";
@@ -2184,6 +2557,7 @@ function addPlayerTile(name, site) {
   // Offline tiles wait: patchPlayerStatuses starts them once the model is
   // live (playing now would only error, toast, and arm the retry cooldown).
   if (live) playTile(t.id);
+  playerPush();
   return true;
 }
 function addPlayerTilesBulk(items) {
@@ -2201,6 +2575,7 @@ function addPlayerTilesBulk(items) {
     toast(`▶ Added ${added} model(s) to the Player tab.`
       + (hidden ? ` (${hidden} hidden by the Status/Rank filters.)` : ""));
     for (const id of newIds) if (tileIsLive(findPlayerTile(id))) playTile(id);
+    playerPush();
   }
   if (cap) toast(PLAYER_CAP_MSG, true);
   else if (!added) toast("Those models already have open tiles.", true);
@@ -2220,6 +2595,7 @@ function closePlayerTile(tileId) {
     if (playerLayout === "theater" && !playerTiles.length) playerLayout = "grid";
   }
   renderPlayerTab();
+  playerPush();
 }
 
 function setPlayerLayoutButtons() {
@@ -2300,7 +2676,46 @@ function clearPlayerTiles() {
   playerLayout = "grid";
   setPlayerLayoutButtons();
   renderPlayerTab();
+  playerPush();
   toast("Player cleared.");
+}
+
+/* ══ shared Player tiles ══════════════════════════════════════════════════
+   The tile list lives in Scr33nX, so the desktop window, a PC browser and a
+   phone all show the same tiles. Each screen plays its own video and keeps
+   its own layout (Grid/Theater, quality). Local changes are sent with
+   player_set; every tick compares the shared version and adds/closes tiles
+   to match (quietly — no toasts, no echo back). */
+let playerSyncVer = -1;        // shared version this screen has applied
+let playerSyncing = false;     // applying a remote change: don't push it back
+function playerPush() {
+  if (playerSyncing || !API || playerSyncVer < 0) return;
+  const items = playerTiles.map(t => ({ name: t.name, site: t.site }));
+  Promise.resolve(API.player_set(items))
+    .then(r => { if (r && r.ver != null) playerSyncVer = r.ver; })
+    .catch(() => {});
+}
+function playerReconcile(p) {
+  if (!p || p.ver === playerSyncVer) return;
+  const first = playerSyncVer < 0;
+  playerSyncVer = p.ver;
+  const want = new Map((p.items || []).map(i => [tileKey(i.name, i.site), i]));
+  const hadLocal = playerTiles.length > 0;
+  playerSyncing = true;
+  try {
+    // First sync keeps tiles added before it (union); later syncs mirror.
+    if (!first) for (const t of [...playerTiles]) if (!want.has(t.key)) closePlayerTile(t.id);
+    const newIds = [];
+    for (const [key, i] of want) {
+      if (playerTiles.some(t => t.key === key)) continue;
+      if (_pushPlayerTile(i.name, i.site) === "added") newIds.push(playerTiles[playerTiles.length - 1].id);
+    }
+    if (newIds.length) {
+      renderPlayerTab();
+      for (const id of newIds) if (tileIsLive(findPlayerTile(id))) playTile(id);
+    }
+  } finally { playerSyncing = false; }
+  if (first && hadLocal) playerPush();
 }
 $("player-quality").addEventListener("change", () => {
   playerQuality = Number($("player-quality").value) || 0;
@@ -2353,7 +2768,7 @@ function applyPlayerPickFilters() {
   const rf = playerFilter.rank;
   renderPlayerPickerList(playerPickerList.filter(it =>
     (!f || it.name.toLowerCase().includes(f))
-    && (!sf.size || sf.has(it.status))
+    && sfMatch(sf, it.site, it.name, it.status)
     && rankMatch(it.rank, rf)));
 }
 $("playerpick-filter").addEventListener("input", applyPlayerPickFilters);
@@ -2362,7 +2777,7 @@ function updatePlayerFilterLabels() {
   const sBtn = $("player-msf").querySelector(".msf-btn");
   sBtn.classList.toggle("active", sf.size > 0);
   sBtn.textContent = (sf.size === 0 ? "Status: All"
-    : sf.size === 1 ? "Status: " + CAP([...sf][0]) : `Status: ${sf.size}`) + " ▾";
+    : sf.size === 1 ? "Status: " + (SF_LABEL[[...sf][0]] || CAP([...sf][0])) : `Status: ${sf.size}`) + " ▾";
   $("player-msf").querySelectorAll(".msf-menu label[data-v]").forEach(l => {
     const cb = l.querySelector(".cb");
     if (cb) cb.classList.toggle("on", sf.has(l.dataset.v));
@@ -2391,6 +2806,7 @@ $("player-msf").querySelector(".msf-menu").addEventListener("click", (e) => {
   if (v === "__clear") playerFilter.status.clear();
   else if (playerFilter.status.has(v)) playerFilter.status.delete(v);
   else playerFilter.status.add(v);
+  saveFilters();
   updatePlayerFilterLabels();
   applyPlayerPickFilters();
   renderPlayerTab();
@@ -2408,10 +2824,12 @@ $("player-rankf").querySelector(".msf-menu").addEventListener("click", (e) => {
   if (!lab) return;
   const v = lab.dataset.v === "__clear" ? 0 : Number(lab.dataset.v);
   playerFilter.rank = (playerFilter.rank === v) ? 0 : v;
+  saveFilters();
   updatePlayerFilterLabels();
   applyPlayerPickFilters();
   renderPlayerTab();
 });
+updatePlayerFilterLabels();   // show restored picks
 $("playerpick-list").addEventListener("click", (e) => {
   const row = e.target.closest("[data-pp-name]");
   if (!row) return;
@@ -2466,8 +2884,12 @@ function needSel(tab) {
   if (!keys.length) { toast("Select or check model(s) first.", true); return null; }
   return keys;
 }
-$("b-rec").addEventListener("click", () => { const k = needSel("rec"); if (k) API.record(k, true); });
-$("b-stop").addEventListener("click", () => { const k = needSel("rec"); if (k) API.record(k, false); });
+// REC / Stop: Chaturbate models go through Browser recording (the app decides).
+function recKeys(keys, start) {
+  API.record(keys, start).then(r => { if (r && r.message) toast(r.message); }).catch(() => {});
+}
+$("b-rec").addEventListener("click", () => { const k = needSel("rec"); if (k) recKeys(k, true); });
+$("b-stop").addEventListener("click", () => { const k = needSel("rec"); if (k) recKeys(k, false); });
 $("b-auto").addEventListener("click", () => { const k = needSel("rec"); if (k) API.toggle_auto(k); });
 $("b-remove").addEventListener("click", () => {
   const k = needSel("rec");
@@ -2482,10 +2904,10 @@ $("b-remoff").addEventListener("click", async () => {
 });
 $("b-addsaved").addEventListener("click", () => { const k = needSel("rec"); if (k) API.add_saved(k); });
 $("b-clear").addEventListener("click", () =>
-  modal("Clear recorder", "Stop everything and remove ALL models from the Recorder?\n\nThis pauses both monitors, force-stops every active download, clears AUTO, and empties the Recorder list. Your Saved list is kept, but the Saved scanner is paused so nothing resumes in the background.",
+  modal("Clear recorder", "Stop everything and remove ALL models from the Recorder?\n\nThis pauses both monitors, force-stops every active download, stops and saves every browser recording, clears AUTO, and empties the Recorder list. Your Saved list is kept, but the Saved scanner is paused so nothing resumes in the background.",
         "Clear", () => { API.clear_recorder(); checked.rec.clear(); sel.rec.clear(); }));
 $("b-stopall").addEventListener("click", () =>
-  modal("Stop all downloads", "Force-stop ALL active downloads and uncheck AUTO on every model?",
+  modal("Stop all downloads", "Force-stop ALL active downloads, stop and save every browser recording, and uncheck AUTO on every model?",
         "Stop all", () => API.stop_all()));
 $("btn-monitor").addEventListener("click", async () => {
   await API.set_monitor("recorder", $("btn-monitor").classList.contains("go"));
@@ -2497,12 +2919,33 @@ $("btn-scanner").addEventListener("click", async () => {
 });
 
 $("b-export").addEventListener("click", async () => {
-  const r = await API.saved_export();
+  const r = await API.saved_export(!!window.SX_WEB);
   if (r.cancelled) return;
+  if (r.ok && r.data !== undefined) {           // browser: save as a download
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([r.data], { type: "application/json" }));
+    a.download = r.name || "saved_models.json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return;
+  }
   if (r.ok) modal("Export complete", r.msg, "OK", () => {}, true);
   else toast(r.error, true);
 });
 $("b-import").addEventListener("click", async () => {
+  if (window.SX_WEB) {                          // browser: pick the file here
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = ".json,application/json";
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      const r = await API.saved_import(await f.text());
+      if (r.ok) { modal("Import complete", r.msg, "OK", () => {}, true); savedCache.version = -1; }
+      else toast(r.error, true);
+    };
+    inp.click();
+    return;
+  }
   const r = await API.saved_import();
   if (r.cancelled) return;
   if (r.ok) { modal("Import complete", r.msg, "OK", () => {}, true); savedCache.version = -1; }
@@ -2756,7 +3199,7 @@ function updateMsfLabel(tab) {
   const btn = root.querySelector(".msf-btn");
   btn.classList.toggle("active", set.size > 0 || xsiteFilter[tab]);
   btn.textContent = (set.size === 0 ? "Status: All"
-    : set.size === 1 ? "Status: " + CAP([...set][0])
+    : set.size === 1 ? "Status: " + (SF_LABEL[[...set][0]] || CAP([...set][0]))
     : `Status: ${set.size}`) + (xsiteFilter[tab] ? " +" : "") + " ▾";
   root.querySelectorAll(".msf-menu label[data-v]").forEach(l => {
     const cb = l.querySelector(".cb");
@@ -2783,9 +3226,11 @@ for (const tab of ["rec", "saved"]) {
     else if (v === "__hidexrec") xsiteFilter[tab] = !xsiteFilter[tab];
     else if (statusFilter[tab].has(v)) statusFilter[tab].delete(v);
     else statusFilter[tab].add(v);
+    saveFilters();
     updateMsfLabel(tab);
     if (tab === "rec") retab("rec"); else rebuildSavedDisplay();
   });
+  updateMsfLabel(tab);   // show restored picks
 }
 /* Rank filter (single-select): show only rows ranked ≥ N stars, or unranked. */
 function updateRankfLabel(tab) {
@@ -2817,29 +3262,98 @@ for (const tab of ["rec", "saved"]) {
     if (!lab) return;
     const v = lab.dataset.v === "__clear" ? 0 : Number(lab.dataset.v);
     rankFilter[tab] = (rankFilter[tab] === v) ? 0 : v;   // re-click clears
+    saveFilters();
     menu.hidden = true;
     updateRankfLabel(tab);
     if (tab === "rec") retab("rec"); else rebuildSavedDisplay();
   });
+  updateRankfLabel(tab);   // show restored picks
 }
 
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".msf"))
     document.querySelectorAll(".msf-menu").forEach(m => m.hidden = true);
 });
+function setSort(tab, c) {
+  if (sort[tab].col === c) sort[tab].dir = -sort[tab].dir;   // same column again flips it
+  else sort[tab] = { col: c, dir: 1 };
+  if (tab === "rec") retab("rec"); else rebuildSavedDisplay();
+}
 for (const [headId, tab] of [["rec-head", "rec"], ["saved-head", "saved"]]) {
   $(headId).addEventListener("click", (e) => {
     const col = e.target.closest(".sortable");
-    if (!col) return;
-    const c = col.dataset.col;
-    if (sort[tab].col === c) sort[tab].dir = -sort[tab].dir;
-    else sort[tab] = { col: c, dir: 1 };
-    if (tab === "rec") retab("rec"); else rebuildSavedDisplay();
+    if (col) setSort(tab, col.dataset.col);
   });
 }
 
+/* ══ phone toolbars ══
+   Below 760px the column headers and most toolbar buttons are hidden (CSS
+   .m-hide). Two chips replace them: Sort lists the sortable columns, and ⋯
+   lists the hidden buttons — each entry just clicks the real button, so
+   labels (Start/Stop Monitor…) and behaviour can never drift apart. */
+function openToolbarMenu(btn, items) {
+  if (!items.length) return;
+  const r = btn.getBoundingClientRect();
+  showMenu(items, Math.max(8, r.left), r.bottom + 4);
+  const c = $("ctx");
+  c.classList.add("roomy");
+  // Re-place now that the rows are taller: right-align to the chip if it
+  // would run off the screen, and never past the bottom edge.
+  c.style.left = Math.max(8, Math.min(r.left, innerWidth - c.offsetWidth - 8)) + "px";
+  c.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - c.offsetHeight - 8)) + "px";
+}
+document.addEventListener("click", (e) => {
+  const sortBtn = e.target.closest(".tb-sort");
+  if (sortBtn) {
+    const tab = sortBtn.dataset.tab;
+    const st = sort[tab];
+    openToolbarMenu(sortBtn, [...document.querySelectorAll(`#${tab}-head .sortable`)].map(el => {
+      const c = el.dataset.col;
+      const name = el.firstChild.textContent.trim();
+      return { label: c === st.col ? `${name}  ${st.dir > 0 ? "↑" : "↓"}  (tap to flip)` : name,
+               action: () => setSort(tab, c) };
+    }));
+    return;
+  }
+  const more = e.target.closest(".tb-more");
+  if (!more) return;
+  const entry = (id) => {
+    const el = $(id);
+    if (!el || el.hidden) return null;
+    return { label: el.textContent.trim(), danger: el.classList.contains("danger"),
+             disabled: el.disabled, action: () => el.click() };
+  };
+  const items = [];
+  // Selection actions only while something is selected (same rule the
+  // buttons themselves apply), under a small "N selected" caption.
+  const tab = tsTab();
+  const n = more.dataset.sel && tab ? workset(tab).length : 0;
+  if (n) {
+    items.push({ label: `${n} selected`, disabled: true });
+    items.push(...more.dataset.sel.split(",").map(entry).filter(Boolean), "hr");
+  }
+  more.dataset.menu.split("|").forEach((grp, i) => {
+    if (i) items.push("hr");
+    items.push(...grp.split(",").map(entry).filter(Boolean));
+  });
+  openToolbarMenu(more, items);
+});
+
 /* add model / header buttons */
 $("btn-add").addEventListener("click", addModel);
+
+/* Phone layout: ☰ opens the sidebar as a drawer; tap outside or add a model
+   to close it. */
+$("btn-side").addEventListener("click", (e) => {
+  e.stopPropagation();
+  document.body.classList.toggle("side-open");
+});
+document.addEventListener("click", (e) => {
+  if (!document.body.classList.contains("side-open")) return;
+  if (e.target.closest(".sidebar") && !e.target.closest("#btn-add")) return;
+  if (e.target.closest("#btn-add")) setTimeout(() => document.body.classList.remove("side-open"), 150);
+  else document.body.classList.remove("side-open");
+});
 $("add-name").addEventListener("keydown", (e) => { if (e.key === "Enter") addModel(); });
 async function addModel() {
   if (!API) return;
@@ -2904,17 +3418,34 @@ document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () =>
 
 /* ══ privacy mode (idle starfield cover) ══ */
 let privacyOn = false, covered = false, lastActivity = Date.now(), starsRAF = 0;
-function privacyApply(on) {
+let privacyIdleMs = 3000;                 // Settings → Privacy Mode → seconds idle (1–60)
+let lastTouch = 0;
+function privacyApply(on, idleSecs) {
   privacyOn = !!on;
+  const n = Number(idleSecs);
+  if (n >= 1) privacyIdleMs = Math.min(60, n) * 1000;
   if (!privacyOn && covered) uncover();
 }
+// Anything the user does counts as activity. Capture phase, so a handler that
+// stops propagation (menus, dialogs, tiles) can't hide the event from us.
 ["mousemove", "keydown", "mousedown", "wheel"].forEach(ev =>
   document.addEventListener(ev, () => {
     lastActivity = Date.now();
-  }, { passive: true }));
+  }, { passive: true, capture: true }));
+// Phones: a finger on the screen fires none of the mouse events above until
+// it lifts as a tap, so dragging and scrolling used to look idle.
+["touchstart", "touchmove", "touchend", "pointerdown", "pointermove"].forEach(ev =>
+  document.addEventListener(ev, () => {
+    lastActivity = lastTouch = Date.now();
+  }, { passive: true, capture: true }));
+// A flick keeps the list gliding after the finger lifts — still "in use".
+// Only scrolling that follows a touch counts: the Activity Log scrolls itself.
+document.addEventListener("scroll", () => {
+  if (Date.now() - lastTouch < 5000) lastActivity = Date.now();
+}, { passive: true, capture: true });
 setInterval(() => {
-  if (privacyOn && !covered && Date.now() - lastActivity > 3000) cover();
-}, 500);
+  if (privacyOn && !covered && Date.now() - lastActivity > privacyIdleMs) cover();
+}, 250);
 function cover() {
   covered = true;
   $("privacy").hidden = false;
@@ -2986,6 +3517,78 @@ function askText(title, text, onOk, password = false, onCancel = null) {
   $("prompt-cancel").onclick = () => finish(null);
   inp.onkeydown = (e) => { if (e.key === "Enter") finish(inp.value.trim()); };
 }
+/* ══ Browser recording (Chaturbate through real room windows) ══
+   The user picks the rooms; each opens in its own window and records until
+   the show ends. Nothing opens or reopens by itself. */
+function browserRec(keys) {
+  API.browser_rec_start(keys).then(r => {
+    toast(r.message || "Browser record failed.", r.ok ? false : "warn");
+  }).catch(e => toast("Browser record failed: " + (e && e.message), true));
+}
+const BREC_STATE = { opening: "opening…", loading: "loading room…", recording: "● REC", paused: "❚❚ PAUSED",
+                     saving: "saving…", done: "saved", failed: "failed" };
+function brecSize(b) {
+  if (!b) return "—";
+  return b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : (b / 1048576).toFixed(0) + " MB";
+}
+function brecTime(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+}
+let brecHtml = "";
+function renderBrec(list) {
+  const el = $("brec-strip");
+  if (!el) return;
+  list = list || [];
+  if (!list.length) { el.hidden = true; brecHtml = ""; return; }
+  el.hidden = false;
+  el.classList.toggle("collapsed", brecCollapsed);
+  const rows = list.map(r => {
+    const done = r.state === "done" || r.state === "failed";
+    const tip = r.error || (r.files || []).join(", ");
+    const st = r.state === "recording" && r.paused ? "paused" : r.state;
+    return `<div class="brec-row ${esc(st)}" title="${esc(tip)}">
+      <span class="brec-name">${esc(r.name)}</span>
+      <span class="brec-st">${esc(BREC_STATE[st] || st)}</span>
+      <span class="brec-num brec-time">${brecTime(r.elapsed)}</span>
+      <span class="brec-num">${brecSize(r.bytes)}</span>
+      <span class="brec-num brec-mbps" title="Download speed (last 20 s)">${done || r.state === "saving" ? "" : (r.mbps || 0).toFixed(1) + " Mbps"}</span>
+      ${done
+        ? `<button class="btn brec-b" data-brec-x="${esc(r.name)}" title="Remove from this list">✕</button>`
+        : `<button class="btn brec-b" data-brec-show="${esc(r.name)}" title="Show the window">Show</button>
+           <button class="btn brec-b" data-brec-stop="${esc(r.name)}" title="Stop and save">Stop</button>`}
+    </div>`;
+  }).join("");
+  const live = list.filter(r => !(r.state === "done" || r.state === "failed")).length;
+  const mbps = list.reduce((a, r) => a + (r.mbps || 0), 0);
+  const html = `<div class="brec-title" data-brec-tog title="Show / hide">
+      <span class="brec-ttl">Browser recordings</span>
+      <span class="brec-count">${live} recording · ${list.length} total${mbps ? ` · ↓ ${mbps.toFixed(mbps < 10 ? 1 : 0)} Mbps` : ""}</span>
+      <button class="brec-tog" type="button"><span>▾</span></button>
+    </div><div class="brec-list">${rows}</div>`;
+  if (html !== brecHtml) {
+    brecHtml = html; el.innerHTML = html;
+    const t = el.querySelector(".brec-title");    // collapsed height = title bar
+    if (t) el.style.setProperty("--brec-peek", (t.offsetTop + t.offsetHeight + 6) + "px");
+  }
+}
+// Collapsed state is remembered across reloads.
+let brecCollapsed = localStorage.getItem("sx.brecCollapsed") === "1";
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-brec-tog]") && !e.target.closest("[data-brec-stop],[data-brec-show],[data-brec-x]")) {
+    brecCollapsed = !brecCollapsed;
+    localStorage.setItem("sx.brecCollapsed", brecCollapsed ? "1" : "0");
+    const strip = $("brec-strip");
+    if (strip) strip.classList.toggle("collapsed", brecCollapsed);
+    return;
+  }
+  const b = e.target.closest("[data-brec-stop],[data-brec-show],[data-brec-x]");
+  if (!b || !API) return;
+  if (b.dataset.brecStop) API.browser_rec_stop(b.dataset.brecStop);
+  else if (b.dataset.brecShow) API.browser_rec_show(b.dataset.brecShow);
+  else if (b.dataset.brecX) API.browser_rec_dismiss(b.dataset.brecX);
+});
+
 let toastTimer = null;
 function toast(msg, kind = false) {
   const t = $("toast");

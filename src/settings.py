@@ -41,6 +41,7 @@ _PIPELINE_KEYS = (
     "telegram_api_hash",
     "telegram_group_id",
     "telegram_topic_id",
+    "telegram_topic_mode",
     "telegram_session_dir",
 )
 
@@ -59,8 +60,14 @@ class AppSettings:
     notify_lowdisk: bool = True
     notify_toast_secs: int = 5                 # toast duration 1-5 s (Windows may round)
     notify_vip_only: bool = False              # only notify for VIP-listed models
+    brec_dim: int = 0                          # Browser recording windows: default dim 0-100 %
+    brec_autostart: bool = True                # Browser recording: save as soon as the window opens
+    brec_minimized: bool = False               # Browser recording: open room windows minimized
+    brec_max_mb: int = -1                      # Browser recording split size: -1 = Max File Size, 0 = never, >0 = own MB
+    brec_quality: int = 0                      # Browser recording: max height (0 = highest)
     vip_list: List[str] = None                 # ["site:name", ...] VIP identities
     privacy_mode_enabled: bool = False         # idle screen cover (starfield)
+    privacy_idle_secs: int = 3                 # idle seconds before the cover appears (1-60)
     max_quality: int = 0                       # global cap: variant height px (0 = unlimited)
     auto_downgrade_enabled: bool = False       # step struggling streams down a quality rung
     playwright_fallback_enabled: bool = True   # Stripchat: use browser fallback when native fails
@@ -77,6 +84,9 @@ class AppSettings:
     ul_limit_mbps: float = 0.0                 # Telegram upload speed cap across all workers, Mbps (0 = unlimited)
     gpu_flags: bool = False                    # experimental: extra Chromium GPU/rendering flags for the web view (needs restart)
     api_token: str = ""                        # local API shared secret ("" = no auth, default)
+    web_ui_enabled: bool = True                # serve the UI to a browser at http://127.0.0.1:5250
+    web_ui_lan: bool = False                   # also allow phones/other devices on the network
+    web_ui_key: str = ""                       # access key other devices need (auto-generated)
     proxy_default: str = ""                    # outbound proxy for every site without its own ("" = direct)
     proxies: dict = None                       # {"chaturbate": "socks5h://host:port" | "direct", ...} per-site override
     cb_guard_enabled: bool = True              # pause Chaturbate when its video servers refuse this connection
@@ -103,6 +113,7 @@ class AppSettings:
     telegram_api_hash: str = ""
     telegram_group_id: str = ""                # e.g. -1001234567890
     telegram_topic_id: str = ""                # "0" or empty = no topic
+    telegram_topic_mode: str = "fixed"         # "fixed" | "per_model"
     telegram_session_dir: str = ""             # tdlib db folder; empty = ./Pipeline/.tdlib
 
     def __post_init__(self):
@@ -251,8 +262,26 @@ def load_settings() -> AppSettings:
     s.notify_lowdisk = main.get("notify_lowdisk", s.notify_lowdisk)
     s.notify_toast_secs = main.get("notify_toast_secs", s.notify_toast_secs)
     s.notify_vip_only = main.get("notify_vip_only", s.notify_vip_only)
+    try:
+        s.brec_dim = max(0, min(100, int(main.get("brec_dim", s.brec_dim) or 0)))
+    except (TypeError, ValueError):
+        s.brec_dim = 0
+    s.brec_autostart = bool(main.get("brec_autostart", s.brec_autostart))
+    s.brec_minimized = bool(main.get("brec_minimized", s.brec_minimized))
+    try:
+        s.brec_quality = max(0, int(main.get("brec_quality", s.brec_quality) or 0))
+    except (TypeError, ValueError):
+        s.brec_quality = 0
+    try:
+        s.brec_max_mb = max(-1, int(main.get("brec_max_mb", s.brec_max_mb)))
+    except (TypeError, ValueError):
+        s.brec_max_mb = -1
     s.vip_list = main.get("vip_list", []) or []
     s.privacy_mode_enabled = main.get("privacy_mode_enabled", s.privacy_mode_enabled)
+    try:
+        s.privacy_idle_secs = max(1, min(60, int(main.get("privacy_idle_secs", s.privacy_idle_secs))))
+    except (TypeError, ValueError):
+        pass
     s.max_quality = main.get("max_quality", s.max_quality)
     s.auto_downgrade_enabled = main.get("auto_downgrade_enabled", s.auto_downgrade_enabled)
     s.playwright_fallback_enabled = main.get("playwright_fallback_enabled", s.playwright_fallback_enabled)
@@ -277,6 +306,9 @@ def load_settings() -> AppSettings:
             setattr(s, f, 0.0)
     s.gpu_flags = bool(main.get("gpu_flags", s.gpu_flags))
     s.api_token = str(main.get("api_token", "") or "")
+    s.web_ui_enabled = bool(main.get("web_ui_enabled", True))
+    s.web_ui_lan = bool(main.get("web_ui_lan", False))
+    s.web_ui_key = str(main.get("web_ui_key", "") or "")
     s.proxy_default = str(main.get("proxy_default", "") or "")
     s.proxies = {str(k): str(v) for k, v in (main.get("proxies") or {}).items()
                  if isinstance(v, str)} if isinstance(main.get("proxies"), dict) else {}
@@ -314,6 +346,7 @@ def load_settings() -> AppSettings:
     s.telegram_api_hash       = pipe.get("telegram_api_hash", "")
     s.telegram_group_id       = pipe.get("telegram_group_id", "")
     s.telegram_topic_id       = pipe.get("telegram_topic_id", "")
+    s.telegram_topic_mode     = pipe.get("telegram_topic_mode", "fixed")
     s.telegram_session_dir    = pipe.get("telegram_session_dir", "")
 
     # Strip legacy pipeline fields from main config on next save
@@ -336,8 +369,14 @@ def save_settings(s: AppSettings):
         "notify_lowdisk": s.notify_lowdisk,
         "notify_toast_secs": s.notify_toast_secs,
         "notify_vip_only": s.notify_vip_only,
+        "brec_dim": s.brec_dim,
+        "brec_autostart": s.brec_autostart,
+        "brec_quality": s.brec_quality,
+        "brec_max_mb": s.brec_max_mb,
+        "brec_minimized": s.brec_minimized,
         "vip_list": s.vip_list,
         "privacy_mode_enabled": s.privacy_mode_enabled,
+        "privacy_idle_secs": s.privacy_idle_secs,
         "max_quality": s.max_quality,
         "auto_downgrade_enabled": s.auto_downgrade_enabled,
         "playwright_fallback_enabled": s.playwright_fallback_enabled,
@@ -354,6 +393,9 @@ def save_settings(s: AppSettings):
         "ul_limit_mbps": s.ul_limit_mbps,
         "gpu_flags": s.gpu_flags,
         "api_token": s.api_token,
+        "web_ui_enabled": s.web_ui_enabled,
+        "web_ui_lan": s.web_ui_lan,
+        "web_ui_key": s.web_ui_key,
         "proxy_default": s.proxy_default,
         "proxies": s.proxies,
         "cb_guard_enabled": s.cb_guard_enabled,
@@ -384,6 +426,7 @@ def save_pipeline_settings(s: AppSettings):
         "telegram_api_hash":       s.telegram_api_hash,
         "telegram_group_id":       s.telegram_group_id,
         "telegram_topic_id":       s.telegram_topic_id,
+        "telegram_topic_mode":     s.telegram_topic_mode,
         "telegram_session_dir":    s.telegram_session_dir,
     }
     _save_json(PIPELINE_CONFIG_FILE, data)

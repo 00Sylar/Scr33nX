@@ -176,7 +176,7 @@ TEXT3   = "#56565c"   # dim grey
 MONO    = ("Consolas", 10)
 UI      = ("Segoe UI", 10)
 
-PRIVACY_IDLE_SECONDS = 3   # idle time before privacy mode covers the window
+PRIVACY_IDLE_SECONDS = 3   # fallback; the live value is settings.privacy_idle_secs (1-60)
 
 STATUS_COLORS = {
     ModelStatus.OFFLINE:   (TEXT3,  "●  OFFLINE"),
@@ -323,6 +323,11 @@ class _ApiHandler(BaseHTTPRequestHandler):
             "rank":        app._get_rank(name, site),
             "aka":         aka,
             "linked_recording": linked_rec,
+            # Browser recording (web UI only): available here? latest state?
+            "brec_ok":     bool(getattr(app, "_browser_rec_available",
+                                        lambda: False)()),
+            "brec":        (app._browser_rec_state(name)
+                            if hasattr(app, "_browser_rec_state") else None),
         })
 
     def _handle_preview(self, parsed):
@@ -372,6 +377,24 @@ class _ApiHandler(BaseHTTPRequestHandler):
             e = entries.setdefault((site, name),
                                    {"in_recorder": False, "in_saved": False})
             e["in_saved"] = True
+        # Browser recordings (Chaturbate, web UI): name → "rec" / "paused" /
+        # "wait" (window opening or loading) for the extension's badges.
+        brec_map, brec_recording = {}, 0
+        brec = getattr(app, "brec", None)
+        if brec is not None:
+            try:
+                for st in brec.status():
+                    state = st.get("state")
+                    if state == "recording":
+                        v = "paused" if st.get("paused") else "rec"
+                    elif state in ("opening", "loading"):
+                        v = "wait"
+                    else:
+                        continue
+                    brec_map[st["name"].lower()] = v
+                    brec_recording += v == "rec"
+            except Exception:
+                pass
         models, recording = [], 0
         for (site, name), e in sorted(entries.items()):
             key = f"{site}:{name}"
@@ -384,6 +407,7 @@ class _ApiHandler(BaseHTTPRequestHandler):
                 "in_recorder": e["in_recorder"], "in_saved": e["in_saved"],
                 "auto": app._auto_rec.get(key, False),
                 "rank": app._get_rank(name, site),
+                "brec": brec_map.get(name.lower()) if site == "chaturbate" else None,
             })
         # Second pass: linked identities. Statuses were just computed, so an
         # alias look-up is a dict hit, not another engine read.
@@ -403,7 +427,8 @@ class _ApiHandler(BaseHTTPRequestHandler):
                     lr = {"name": n2, "site": s2}
                     break
             m["linked_recording"] = lr
-        self._json({"ok": True, "recording": recording, "models": models})
+        self._json({"ok": True, "recording": recording,
+                    "brec_recording": brec_recording, "models": models})
 
     def _do_post(self):
         if not self._auth_ok():
@@ -415,6 +440,8 @@ class _ApiHandler(BaseHTTPRequestHandler):
             self._handle_add()
         elif parsed.path == "/record":
             self._handle_record()
+        elif parsed.path == "/browser_record":
+            self._handle_browser_record()
         elif parsed.path == "/remove":
             self._handle_remove()
         elif parsed.path == "/auto":
@@ -522,6 +549,40 @@ class _ApiHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_run, daemon=True,
                          name=f"api-{action}-{name}").start()
         self._json({"ok": True})
+
+    def _handle_browser_record(self):
+        """POST /browser_record {name, site, action: start|stop} — Browser
+        recording (Chaturbate through a real room window on this PC). Web UI
+        only; `start` needs the model online right now and opens one window,
+        like right-click → Browser Record."""
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            body = json.loads(self.rfile.read(length))
+        except Exception:
+            self._json({"ok": False, "error": "invalid JSON"}, 400)
+            return
+        name   = body.get("name",   "").strip().lower()
+        site   = body.get("site",   "").strip().lower()
+        action = body.get("action", "start").strip().lower()
+        if not name or site != "chaturbate":
+            self._json({"ok": False, "error": "Browser recording is for "
+                        "Chaturbate models (name + site=chaturbate)"}, 400)
+            return
+        app = self._app
+        start = getattr(app, "_browser_rec_start", None)
+        if start is None:
+            self._json({"ok": False, "error": "Browser recording needs the "
+                        "default (web) UI"}, 501)
+            return
+        if action == "stop":
+            self._json({"ok": bool(app.brec.stop(name))})
+        elif action == "start":
+            res = start([f"{site}:{name}"])
+            self._json({"ok": res["ok"],
+                        "error": None if res["ok"] else res["message"],
+                        "message": res["message"]})
+        else:
+            self._json({"ok": False, "error": "action must be 'start' or 'stop'"}, 400)
 
     def _handle_remove(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -3005,7 +3066,8 @@ class StreamRecorderApp(tk.Tk):
                     and self._privacy_canvas is None
                     and not self._privacy_prompting
                     and self.state() in ("normal", "zoomed")
-                    and time.time() - self._last_activity >= PRIVACY_IDLE_SECONDS):
+                    and time.time() - self._last_activity
+                        >= getattr(self.settings, "privacy_idle_secs", PRIVACY_IDLE_SECONDS)):
                 self._privacy_engage()
         finally:
             self.after(500, self._privacy_tick)
@@ -4498,6 +4560,9 @@ class StreamRecorderApp(tk.Tk):
                              or os.path.join(s.output_dir, "converted"))
         cfg.tdlib_dir = (self._pipe_vars["telegram_session_dir"].get().strip()
                          or os.path.join(os.path.dirname(os.path.dirname(__file__)), "Pipeline", ".tdlib"))
+        cfg.topic_mode = ("per_model" if self.settings.telegram_topic_mode
+                          == "per_model" else "fixed")
+        cfg.topics_file = os.path.join(cfg.tdlib_dir, "topics.json")
         cfg.uploaded_log = os.path.join(cfg.tdlib_dir, "uploaded.txt")
         # ffmpeg bundled with the app
         cfg.ffmpeg_path = self.recorder.ffmpeg_path or "ffmpeg"

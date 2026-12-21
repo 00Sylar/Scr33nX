@@ -47,7 +47,7 @@ let resyncTimer = null;   // fallback re-render after a Start/Stop action
 
 function stateSig(appData) {
   return appData
-    ? `${appData.in_recorder}|${appData.in_saved}|${appData.status}|${appData.auto}|${appData.rank}|${JSON.stringify(appData.aka || [])}`
+    ? `${appData.in_recorder}|${appData.in_saved}|${appData.status}|${appData.auto}|${appData.rank}|${JSON.stringify(appData.aka || [])}|${appData.brec}|${appData.brec_ok}`
     : 'down';
 }
 
@@ -137,6 +137,19 @@ async function postRecord(name, site, action) {
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body:    JSON.stringify({ name, site, action }),
     signal:  AbortSignal.timeout(3000),
+  });
+  const j = await r.json();
+  if (j.ok) pingBackground();
+  return j;
+}
+
+// Browser recording (Chaturbate through a real room window on the PC).
+async function postBrowserRecord(name, site, action) {
+  const r = await fetch(`${API}/browser_record`, {
+    method:  'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body:    JSON.stringify({ name, site, action }),
+    signal:  AbortSignal.timeout(5000),
   });
   const j = await r.json();
   if (j.ok) pingBackground();
@@ -244,6 +257,27 @@ function recorderButtonHTML(inRec, status, appUp) {
   return `<button class="btn btn-start" id="btn-start">⏺  Start Recording</button>`;
 }
 
+// Browser Record: Chaturbate models in the Recorder, once they're online.
+// Opens the room in a window on the PC running Scr33nX; nothing opens by itself.
+const BREC_LIVE  = ['opening', 'loading', 'recording', 'saving'];
+const BREC_LABEL = { opening: 'opening…', loading: 'loading room…',
+                     recording: '● REC', saving: 'saving…' };
+function browserRecHTML(info, appData, inRec, status) {
+  if (info.site !== 'chaturbate' || !inRec || !appData?.brec_ok) return '';
+  const st = appData.brec;
+  if (BREC_LIVE.includes(st)) {
+    return `<button class="btn btn-stop" id="btn-brec-stop" ${st === 'saving' ? 'disabled' : ''}>
+      ⏹  Stop Browser Recording (${BREC_LABEL[st]})
+    </button>`;
+  }
+  const live = status === 'online' || status === 'recording';
+  const tip  = live ? 'Record this room in a browser window on your PC'
+                    : 'Available when the model is online';
+  return `<button class="btn btn-start" id="btn-brec" ${live ? '' : 'disabled'} title="${tip}">
+    🎥  Browser Record${live ? '' : ' (when online)'}
+  </button>`;
+}
+
 async function render(appData) {
   const root = document.getElementById('root');
 
@@ -286,6 +320,7 @@ async function render(appData) {
     ${akaHTML(appData?.aka)}
     ${appUp ? rankRowHTML((inSaved || inRec) ? curRank : 0, inSaved || inRec) : ''}
     ${recorderButtonHTML(inRec, curStatus, appUp)}
+    ${appUp ? browserRecHTML(info, appData, inRec, curStatus) : ''}
     ${inRec ? `<label class="auto-row">
         <input type="checkbox" id="chk-auto" ${appData?.auto ? 'checked' : ''}>
         <span>Auto-Record when online</span>
@@ -348,6 +383,28 @@ async function render(appData) {
       });
     });
   }
+
+  // ── Browser Record (start / stop) ────────────────────────────────────────
+  const brecAction = async (btn, action, busyText) => {
+    const fb = document.getElementById('fb');
+    btn.disabled = true;
+    btn.textContent = busyText;
+    try {
+      const res = await postBrowserRecord(info.name, info.site, action);
+      fb.className = res.ok ? 'feedback ok' : 'feedback err';
+      fb.textContent = res.ok
+        ? (action === 'start' ? 'Opening the room window on your PC…' : 'Stopping and saving…')
+        : (res.error || 'Failed');
+    } catch {
+      fb.className = 'feedback err';
+      fb.textContent = 'Could not reach StreamRecorder';
+    }
+    scheduleResync(3000);
+  };
+  const btnBrec = document.getElementById('btn-brec');
+  if (btnBrec) btnBrec.addEventListener('click', () => brecAction(btnBrec, 'start', '…  Opening'));
+  const btnBrecStop = document.getElementById('btn-brec-stop');
+  if (btnBrecStop) btnBrecStop.addEventListener('click', () => brecAction(btnBrecStop, 'stop', '…  Stopping'));
 
   // ── Add to Recorder ─────────────────────────────────────────────────────────
   const btnRec = document.getElementById('btn-rec');

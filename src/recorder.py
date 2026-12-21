@@ -724,6 +724,7 @@ class StreamRecorder:
         self.low_disk_stop_gb: float = LOW_DISK_STOP_GB_DEFAULT
         self.low_disk_resume_gb: float = LOW_DISK_RESUME_GB_DEFAULT
         self._low_disk_tripped: bool = False   # guard is currently blocking
+        self._low_disk_lock = threading.Lock() # one thread decides trip/resume at a time
         self._low_disk_log_ts: float = 0.0     # throttle refused-start log lines
 
         # Stripchat only: when the browserless native path can't be used, fall
@@ -1183,7 +1184,16 @@ class StreamRecorder:
             return None
         return self._disk_free_gb()
 
-    def _enforce_low_disk_guard(self):
+    def check_low_disk(self) -> Optional[float]:
+        """Fresh guard check for Browser recording, which has to run it itself:
+        the monitors may be off, and the session watcher only starts with the
+        first normal recording. Same answer as low_disk_blocked(); never takes
+        self._lock or waits for recordings to stop (callers may hold the lock
+        or be the UI thread)."""
+        self._enforce_low_disk_guard(wait=False)
+        return self.low_disk_blocked()
+
+    def _enforce_low_disk_guard(self, wait: bool = True):
         """Called once per monitor/watcher tick. Hysteresis: trips when free
         space drops below low_disk_stop_gb, stays tripped (blocking all
         starts) until free space climbs back up to low_disk_resume_gb. The
@@ -1196,31 +1206,45 @@ class StreamRecorder:
         free = self._disk_free_gb()
         if free is None:
             return   # never block on a probe failure
-        if self._low_disk_tripped:
-            if free >= self.low_disk_resume_gb:
-                self._low_disk_tripped = False
-                self._log(f"✓ Disk space recovered — {free:.1f} GB free "
-                          f"(>= {self.low_disk_resume_gb:.0f} GB resume "
-                          f"threshold) — recordings are allowed again.")
-            return
-        if free < self.low_disk_stop_gb:
-            self._low_disk_tripped = True
-            with self._lock:
-                has_active = any(c.session for c in self.models.values())
-            self._log(f"⛔ LOW DISK: {free:.1f} GB free on the output drive "
-                      f"(< {self.low_disk_stop_gb:.0f} GB) — stopping all "
-                      f"downloads; new recordings blocked until free space "
-                      f"reaches {self.low_disk_resume_gb:.0f} GB or the guard "
-                      f"is disabled in Settings.")
-            if self.on_notification:
-                self.on_notification(
-                    "Low disk space",
-                    f"Only {free:.1f} GB free — all recordings stopped. "
-                    f"Recording resumes automatically at "
-                    f"{self.low_disk_resume_gb:.0f} GB free (or disable the "
-                    f"disk guard).")
-            if has_active:
-                self.stop_all_recordings()
+        tripped = recovered = False
+        with self._low_disk_lock:
+            if self._low_disk_tripped:
+                if free >= self.low_disk_resume_gb:
+                    self._low_disk_tripped = False
+                    recovered = True
+            elif free < self.low_disk_stop_gb:
+                self._low_disk_tripped = tripped = True
+        if recovered:
+            self._log(f"✓ Disk space recovered — {free:.1f} GB free "
+                      f"(>= {self.low_disk_resume_gb:.0f} GB resume "
+                      f"threshold) — recordings are allowed again.")
+        if tripped:
+            if wait:
+                self._low_disk_trip(free)
+            else:
+                # The caller may hold self._lock (a Saved scan reporting a
+                # model online → AUTO → this check) or be the UI thread.
+                threading.Thread(target=self._low_disk_trip, args=(free,),
+                                 daemon=True, name="low-disk-stop").start()
+
+    def _low_disk_trip(self, free: float):
+        """The guard just tripped: log, notify, stop every normal recording."""
+        with self._lock:
+            has_active = any(c.session for c in self.models.values())
+        self._log(f"⛔ LOW DISK: {free:.1f} GB free on the output drive "
+                  f"(< {self.low_disk_stop_gb:.0f} GB) — stopping all "
+                  f"downloads; new recordings blocked until free space "
+                  f"reaches {self.low_disk_resume_gb:.0f} GB or the guard "
+                  f"is disabled in Settings.")
+        if self.on_notification:
+            self.on_notification(
+                "Low disk space",
+                f"Only {free:.1f} GB free — all recordings stopped. "
+                f"Recording resumes automatically at "
+                f"{self.low_disk_resume_gb:.0f} GB free (or disable the "
+                f"disk guard).")
+        if has_active:
+            self.stop_all_recordings()
 
     # Online checks for due models run in a small shared pool: the old serial
     # pass meant one slow site response delayed every other model's check AND

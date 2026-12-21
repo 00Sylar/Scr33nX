@@ -45,6 +45,8 @@ recording mechanism differ per site.
 - `stripchat_live.py` — Playwright/Chromium fallback for Stripchat
 - `mfc.py` — MyFreeCams FCS websocket resolver
 - `app.py` — GUI + extension HTTP API (port 5200)
+- `webserver.py` — serves the default UI to a browser/phone (port 5250); its `/relay/` route proxies the loopback-only relay so a phone's Player can play streams (playlist URLs are rewritten to `/relay/…`)
+- `pipeline_worker.py` — convert + Telegram upload; per-model topic mode creates/reuses one forum topic per model (`topics.json` in the TDLib folder)
 
 ---
 
@@ -432,6 +434,15 @@ ffmpeg -hide_banner -loglevel error
   ones a `cfg.session` currently references — and force-kills any that are
   still alive but untracked, so a bookkeeping mismatch elsewhere can't leave
   a process running (and downloading/writing) past the guard tripping.
+  Browser recordings have no `cfg.session`, so `BrowserRecorder` runs the
+  guard itself (`recorder.check_low_disk`, every 3 s while a room is open and
+  before every start): the monitors may be off, and the session watcher only
+  starts with the first normal recording. `_low_disk_lock` lets one thread
+  decide trip/resume. On a trip each open room gets `finish("low disk space")`
+  in its own thread (all stop writing at once), at most `BATCH_SAVES` (3)
+  are remuxed at a time (Stop All and Clear Recorder share this: `_stop_batch`), and AUTO doesn't put the model on hold, so it
+  reopens after the resume threshold. `_save` deletes each part's temp files
+  as soon as its `.ts` is written, so a save needs spare room for one part.
 - **Session watcher** — an always-on background loop handles split/stall/exit
   even when the monitor is off (e.g. user clicked REC manually). It idles while
   any monitor is running to avoid double-handling.
@@ -498,6 +509,174 @@ LL-HLS partial-segment tags so only full segments are recorded.
 > - An older copy, up to 300 s, is only a fallback when a fresh fetch is 403.
 > Without this, a Player tile retry, or a tile reusing a URL that a
 > recording already opened, fails with `manifestLoadError`.
+
+### Chaturbate edges refuse non-browser clients (2026-12-12) → Browser recording
+
+From 2026-12-12 every mmcdn edge answered the app's requests with
+`403 w3: Forbidden` (`Server: MMCDN LIVE`) on IPv4 and IPv6, whatever the
+headers or cookies, while Chrome on the same network played the room. With
+one freshly minted token, Python `requests` and `curl.exe` got 403 and a
+client with a browser connection fingerprint got 200. So the edges now tell
+real browsers from other HTTP clients. The relay and ffmpeg can't record
+Chaturbate any more; `cb_guard` correctly pauses Chaturbate when this happens.
+The site's API (`chatvideocontext`, room list) still answers normally.
+
+**Browser recording** (`src/browser_rec.py`, default UI only) records through
+a real browser instead. The user picks up to 60 online Chaturbate models
+(Recorder / Saved Models / Player tile → right-click → 🎥 Browser Record;
+`browser_rec_start` takes `saved:<site>:<name>` or `<site>:<name>` keys);
+nothing opens or reopens by itself.
+
+- **Window:** `webview.create_window` per room (staggered 2 s), first a blank
+  page so the hooks are in place before `chatvideocontext`/master requests,
+  then `load_url("https://chaturbate.com/<model>/")`. pywebview's default
+  private mode is turned off (`private_mode=False`,
+  `storage_path=%LOCALAPPDATA%\Scr33nX\webview`) so the age check / cookie
+  choice the user clicks once is kept. Background throttling is always off
+  (`--disable-background-timer-throttling --disable-backgrounding-occluded-windows
+  --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion`)
+  so covered, minimized or screen-locked windows keep playing. Settings →
+  **Open new windows minimized** (`brec_minimized`) passes `minimized=True` to
+  `create_window`; the panel's Show calls `restore()` + `show()`.
+- **Blocking:** a `CoreWebView2.WebResourceRequested` handler (reached via
+  `window.native.browser.webview.CoreWebView2`) answers 204 to images/GIFs,
+  page media (tip sounds), known ad/tracker hosts and the chat websocket.
+  Anything on `*.mmcdn.com` always passes. If no video arrives within 45 s the
+  page is reloaded once with websockets allowed (remembered for the run).
+- **Saving:** `WebResourceResponseReceived` → for each 200 from `*.mmcdn.com`,
+  `Response.GetContentAsync()`. Playlists are parsed (`parse_master` finds
+  audio renditions, `parse_media` maps each URI to init / `(msn, part)`).
+  Media bodies go to temp files under `<output>\.browser_rec_tmp\` and a
+  `_Track` per kind (video/audio) appends them in playlist order: a whole
+  segment or its parts, never both, duplicates dropped; a file missing for
+  12 s is skipped (logged as a gap). A segment's part count comes only from a
+  playlist that lists its parts and is never overwritten; segments listed
+  whole (aged out of the parts window) have an unknown count, not 0 — a 0
+  used to make the order logic skip a missing segment silently. When
+  `GetContentAsync` gives no body (it does for some streamed LL-HLS
+  responses), `_refetch` runs `window.__sxRefetch(url)` in the room page
+  once per URL: the page `fetch`es it again (`cache: 'force-cache'`, so
+  usually from its own cache) and posts `{sxfrag, b: base64}` through the
+  console channel; `_frag` queues it like any other body. The finishing
+  log line counts re-fetches asked / recovered. A new `EXT-X-MAP` (quality switch), or
+  the split size reached at a whole-segment boundary, starts a new piece
+  (split size = `brec_max_mb` from the Settings card: -1 follows Max File
+  Size, 0 never splits, >0 is its own MB; resolved by `WebCore._brec_max_mb`). No
+  request is made by the app itself; it only keeps bodies the page already
+  received (a missed file is never refetched).
+- **Threads:** bodies are read on the window's UI thread
+  (`ContinueWith(..., browser.syncContextTaskScheduler)`, as pywebview does
+  for cookies), copied to a temp file there (.NET side only), and queued to
+  one worker thread per window that parses and appends.
+- **Diagnostics (INFO):** "hooks attached", the first 15 video responses per
+  window (file, status, length), the first 10 hook/body failures, and a
+  summary on finish (bytes, gaps, blocked, unreadable, non-200).
+- **End:** 60 s without new video, the window closed, Stop, or app exit →
+  `ffmpeg -c copy -f mpegts` per piece (video + audio inputs mapped) →
+  `<model>_CB_<YYYYmmdd_HHMMSS>[_partNNN].ts`, written as `….ts.partial`
+  and renamed when complete (the pipeline only picks up `*.ts`). Needs a
+  running WebView2 GUI loop: the app window, or with `--web` / `--service` a
+  hidden host window (`_run_web_host`: `webview.start` on the main thread —
+  pywebview refuses any other thread; on quit it waits for open browser
+  recordings to save, then destroys the host). The host only starts in an
+  interactive session (`_has_desktop`: session id ≠ 0), so a real Windows
+  service (session 0) keeps the plain loop. `browser_rec_start` refuses when
+  neither exists. The UI bridge and `POST /browser_record` (extension popup)
+  share `WebCore._browser_rec_start`.
+- **Quality lock:** `_attach` adds `_TOP_QUALITY_JS` with
+  `AddScriptToExecuteOnDocumentCreatedAsync` before the room URL loads. It
+  wraps the page's `fetch` and `XMLHttpRequest`: any `.m3u8` body with
+  `#EXT-X-STREAM-INF` keeps only the highest variant (largest height, then
+  bandwidth), with variant and `EXT-X-MEDIA` URIs made absolute (a rebuilt
+  `Response` has no URL to resolve against). The player then can't switch
+  quality, so there's no init change and no extra `_partNNN`. The network
+  bytes are untouched; `parse_master` still sees the original list.
+- **AUTO:** `WebCore._cb_status` fires on every online check
+  (CHECKING → ONLINE). For a Chaturbate model with AUTO on it calls
+  `BrowserRecorder.auto_start(name)` instead of `_launch_recording`, when a
+  GUI loop exists (otherwise the old path). `auto_start` does nothing if the
+  model is open or saving, if it's on hold, or if its last recording ended
+  less than `AUTO_REOPEN_SECS` (120 s) ago. Otherwise it dismisses the old
+  entry (closing a window a failed session left open) and calls
+  `start(..., auto=True)`. A last session that ended with "stopped" or
+  "window closed", or that failed, puts the model on hold; the OFFLINE status
+  callback (`note_offline`) lifts it, and so does a manual start. A "limit
+  reached" note is logged once per model. `MAX_ACTIVE` = 60.
+- **In-window Stop/Start (pause):** `_PLAYER_ONLY_JS` also draws a
+  `#sx-ctl` box top-left once the video plays (exempt from `.sx-hide`). Its
+  button posts `["console", "\"sx:toggle\"", 0]` with
+  `chrome.webview.postMessage`. That shape is deliberate: pywebview's own
+  `on_script_notify` handles "console" by `print()`, which is a no-op under
+  pythonw. `_Session._on_msg` (also on `WebMessageReceived`) calls
+  `set_paused` and answers with
+  `ExecuteScriptAsync("window.__sxState(...)")`; `sx:hello` only asks for the
+  state. Pausing calls `_roll_piece`. While paused, `_Track._write` drops
+  fragments but still updates `last_video`, so "show ended" still works. On
+  resume, each track sets `wait_seg` and drops fragments until a
+  whole-segment start (`next[1] == 0`), so the new part begins cleanly. Only
+  allowed while `state == "recording"`. `status()` includes `paused`.
+- **Dim slider:** `#sx-dim` is a fixed black layer (pointer-events none)
+  between the video (z 2147483645) and `#sx-ctl` (z 2147483647). Its opacity
+  is set by the slider, which applies the level locally at once and sends
+  `sx:dim:<v>` (throttled to about every 100 ms, plus once on change).
+  `BrowserRecorder.dim` is the shared level. It starts at `settings.brec_dim`
+  (Settings → Default dim), and saving a new default calls `set_dim`. Slider
+  moves are live only and never change the default. `set_dim` updates it and
+  calls `push_dim` for every other linked session.
+- **Settings card** (`brec_autostart`, `brec_dim`, `brec_quality`):
+  `BrowserRecorder(autostart=, quality=)` are getters. `start()` makes new
+  sessions `paused` when autostart is off, but not for `auto=True` (AUTO).
+  A paused-at-open session still reaches `state == "recording"`, because
+  `_media` checks `bytes or last_video` (the paused path moves `last_video`).
+  The quality cap replaces `__SX_MAXH__` in `_TOP_QUALITY_JS` at `_attach`:
+  the best variant with height ≤ cap, else the lowest variant.
+  `push_dim` uses the form's `BeginInvoke` → `ExecuteScriptAsync("__sxDim(v,
+  linked)")` and never waits on another window's thread. `sx:link:0` makes a
+  session use `dim_own` (starting from the shared level); `sx:link:1` rejoins
+  the shared level. `__sxState` carries `dim` and `linked` for `sx:hello` and
+  the link replies.
+- **Player mirror:** a Chaturbate `preview_resolve(force_embedded=True)` (Player
+  tiles, `GET /preview`) returns `cb_relay.local_url("/b/<name>/master.m3u8")`
+  when `brec.watchable(name)`. Otherwise it returns `ok: false` with
+  `paused_ms` (a quiet 30–60 s retry) and never calls the direct relay. The
+  relay's `/b/` route calls the provider set by `cb_relay.set_local_provider`
+  (`BrowserRecorder.serve`); no upstream request is made. Each `_Session.serve`
+  call extends `mirror_until` by `MIRROR_IDLE_SECS` (20 s). While that holds,
+  `_Track._write` copies every in-order file, before the pause check, into a
+  per-track collector. The collector flushes a whole segment when it's
+  complete (whole seg, or the last part per `seg_parts`) or when the next msn
+  starts. Flushed segments go into a `deque(maxlen=MIRROR_SEGS=6)` of
+  `(seq, init, dur, bytes)`; `seq` is a gap-free counter and `dur` comes from
+  `parse_durations` (EXTINF, default 2 s). Served as plain live HLS:
+  - `master.m3u8` lists `v.m3u8`, plus `a.m3u8` as an `EXT-X-MEDIA` audio
+    group when the room has an audio rendition, with the room's `CODECS`.
+  - Media playlists carry `EXT-X-MAP` `v_init_<id>.mp4` (a new id plus
+    `EXT-X-DISCONTINUITY` when the init changes), then `v_<seq>.m4s`.
+  - Playlist requests wait up to 10 s for 1–2 segments, so the first request
+    isn't empty.
+  When mirroring stops, the buffers are dropped (`_mirror_reset`). Memory is
+  about 6 segments per watched room. The `--web` page plays it through
+  webserver's `/relay/` proxy, as with other tiles; playlist URIs are
+  relative. Verified with hls.js on real ffmpeg fMP4 video and audio
+  segments fed live.
+- **Video-only view:** `_PLAYER_ONLY_JS` (added the same way) checks every
+  1.5 s for a playing `<video>` (`readyState ≥ 2`, not paused, has size;
+  the largest wins). It hides every sibling along the video's ancestor chain
+  (`.sx-hide`), strips transform/filter/contain from the ancestors so
+  `position:fixed` is relative to the window, and pins the video full-window.
+  Classes are re-applied each tick because the site re-renders. A tick with
+  no playing video keeps the view (it clears after 3 misses, ~4.5 s), so a
+  player rebuild doesn't flash the full page. While the view is on, wheel /
+  touch / scroll keys are blocked (except on the controls) and any scroll is
+  reset to 0; `#sx-ctl` has `!important` position/visibility rules and is
+  re-appended (with `#sx-dim`) every 0.5 s if the page removed it. Nothing
+  changes before playback starts, so the age check stays clickable. F2
+  toggles it off and on. A failed remux is retried once after 5 s (the log
+  line gives ffmpeg's exit code). If it fails again, the raw
+  `_video.mp4` / `_audio.mp4` are kept instead. The pipeline only picks up
+  `.ts` files, so it skips these until they are remuxed by hand. No video after 3 minutes →
+  the session fails with a hint (age check not clicked, or unreadable bodies)
+  and the window stays open.
 
 ### Stripchat (`ST`)
 
@@ -682,7 +861,12 @@ is the bottleneck. Remedies, in order: set a global **Max Quality** cap
 (720p roughly halves usage vs. unlimited), enable **⬇ Auto-Downgrade** so only
 the streams that can't keep up lose quality (§1b), or record fewer models at
 once. The `↓ Mbps` header meter shows Scr33nX's total upstream download
-traffic (relay-routed sites only).
+traffic: relay-routed sites plus browser recordings. Room windows bypass the
+relay, so `_Session._count_down` counts each body it reads (video, playlists,
+re-fetched pieces; also while paused) and `_meter_loop` adds
+`BrowserRecorder.bytes_downloaded()`. The panel's per-room Mbps is `speed()`,
+a 20 s average. The page's own non-video traffic isn't counted, and the
+download limit below doesn't reach room windows.
 
 **Speed limits** (`src/ratelimit.py`, Settings → 🚦 Speed limits, Mbps, 0 =
 off). *Download:* one shared token bucket paces every segment byte the relay
