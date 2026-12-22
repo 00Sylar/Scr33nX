@@ -686,7 +686,7 @@ async function poll() {
   if (stateSig(appData) !== lastSig) render(appData);
 }
 
-// ── Add-on options (highlight + hide filters, mini player) ──────────────────────────
+// ── Add-on options (highlight + dim filters, mini player) ──────────────────────────
 // Stored in extension storage; content scripts pick changes up live.
 // Keep defaults in sync with content.js OPT_DEFAULTS.
 const OPT_DEFAULTS = { highlight: [], hide: [], mpEnabled: true, mpWidth: 360,

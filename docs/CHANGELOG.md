@@ -19,18 +19,19 @@ grouped by date / milestone.
   and Non-stop move along. Chaturbate records in a Browser recording
   window. New API endpoint `POST /record_on`. Restart Scr33nX and reload the
   extension to get it.
-- **Extension: Browser REC filter.** **Highlight** and **Hide thumbnails** have
+- **Extension: Browser REC filter.** **Highlight** and **Dim thumbnails** have
   a **● Browser REC** choice for models in a Browser recording window.
   **● REC** now means normal recordings only.
 - **Extension warns about browser recordings on a linked account.** The popup's
   "Already recording on…" note now also covers Browser recordings.
-- **Extension: hide thumbnails.** Under **Highlight thumbnails** in the add-on
-  popup there's now **Hide thumbnails**: pick any mix of **● REC**, **● Browser REC**, **Online**,
-  **Saved**, **★5–★1** and **No rank**, and those models disappear from the
-  browse pages. Pick **Saved** and all five stars to see only models you
-  haven't saved or ranked. Models you haven't added to Scr33nX are never
-  hidden, and everything comes back when Scr33nX is closed. Works together
-  with Highlight. Reload the extension to get it.
+- **Extension: dim thumbnails.** Under **Highlight thumbnails** in the add-on
+  popup there's now **Dim thumbnails**: pick any mix of **● REC**,
+  **● Browser REC**, **Online**, **Saved**, **★5–★1** and **No rank**, and
+  those models go dark on the browse pages (hover to light one up). Pick
+  **Saved** and all five stars to keep only models you haven't saved or ranked
+  bright. Models you haven't added to Scr33nX are never dimmed by it. Works
+  together with Highlight. This replaces **Hide thumbnails**, which removed
+  them; your picks are kept. Reload the extension and refresh open tabs.
 - **Non-stop mode.** Each Recorder model has a **Non-stop** switch next to
   AUTO. A Non-stop model keeps recording through **Stop All Downloads**,
   **Clear Recorder** (it also stays in the list), **Stop Monitor / Scanner**
