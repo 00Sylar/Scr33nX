@@ -443,6 +443,15 @@ ffmpeg -hide_banner -loglevel error
   are remuxed at a time (Stop All and Clear Recorder share this: `_stop_batch`), and AUTO doesn't put the model on hold, so it
   reopens after the resume threshold. `_save` deletes each part's temp files
   as soon as its `.ts` is written, so a save needs spare room for one part.
+- **Non-stop models** (`StreamRecorder.nonstop`, a set of `site:name` keys saved
+  as `nonstop` in each model's settings entry) are skipped by
+  `stop_all_recordings`, `stop_monitor` (unless `force=True`, app exit), the
+  low-disk guard (trip, `_begin_recording`, `_check_split`) and
+  `BrowserRecorder._stop_batch` / `start` / `auto_start`. `stop_recording`
+  and `BrowserRecorder.stop` always stop. The orphan sweep looks up Non-stop
+  processes right before it runs, since one may have split meanwhile. The
+  session watcher covers sessions whose own monitor is off, even while the
+  other monitor runs, because a Non-stop recording can outlive its monitor.
 - **Session watcher** — an always-on background loop handles split/stall/exit
   even when the monitor is off (e.g. user clicked REC manually). It idles while
   any monitor is running to avoid double-handling.

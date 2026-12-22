@@ -11,6 +11,22 @@ grouped by date / milestone.
 ## [Unreleased]
 
 ### Added
+- **Non-stop mode.** Each Recorder model has a **Non-stop** switch next to
+  AUTO. A Non-stop model keeps recording through **Stop All Downloads**,
+  **Clear Recorder** (it also stays in the list), **Stop Monitor / Scanner**
+  and the **low-disk guard**. Only stopping that model on its own ends its
+  recording. If you stop a selection of several models, the Non-stop ones are
+  skipped and Scr33nX tells you. Works for normal and browser recordings.
+  Also on the Player's big tile, in the right-click menus and in the toolbar
+  (**∞ Non-stop**, in **⋯** on a phone). Closing Scr33nX still stops
+  everything. Note: with the low-disk guard on, Non-stop recordings can fill
+  the drive.
+- **Data used per site.** Each site's heading in the Recorder list and its row
+  in the live panel show how much was downloaded from it since Scr33nX
+  started (**↓ 3.2 GB**), with the total under **ALL**. It counts recordings,
+  browser recordings, Player tiles and previews. Stripchat recordings that
+  use the Playwright browser fallback aren't counted. `GET /dashboard` has
+  the same figure as `data` (bytes).
 - **Browser recording for Chaturbate.** Chaturbate's video servers now only
   serve real browsers, so normal Chaturbate recording is refused (the
   **Chaturbate paused** tiles). On the **Recorder** or **Saved Models** tab
@@ -29,6 +45,10 @@ grouped by date / milestone.
   player's "Auto" can't drop it mid-show. Once the video plays, the window
   shows only the video, filling the window (no chat, menus or ads); press
   **F2** in the window to toggle the full page.
+- **Stop in a browser recording window turns AUTO off.** Pressing
+  **■ Stop recording** in a room window also switches that model's AUTO off,
+  so the next check can't start it again. **● Start recording** doesn't
+  switch AUTO back on.
 - **AUTO uses Browser recording for Chaturbate.** A Chaturbate model with
   AUTO on now opens a Browser recording window by itself when it comes online,
   instead of the normal recording Chaturbate refuses (which also kept tripping

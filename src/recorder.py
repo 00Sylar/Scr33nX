@@ -727,6 +727,11 @@ class StreamRecorder:
         self._low_disk_lock = threading.Lock() # one thread decides trip/resume at a time
         self._low_disk_log_ts: float = 0.0     # throttle refused-start log lines
 
+        # Non-stop models ("site:name"): only stopping that one model (or
+        # quitting the app) ends their recording — Stop All, Clear Recorder,
+        # stopping a monitor and the low-disk guard all leave them running.
+        self.nonstop: set[str] = set()
+
         # Stripchat only: when the browserless native path can't be used, fall
         # back to the Playwright browser recorder. When disabled, the stream is
         # simply not recorded and Playwright never launches (app-owned flag).
@@ -987,15 +992,19 @@ class StreamRecorder:
             self._log(f"Monitor [{g}] started.")
         return True
 
-    def stop_monitor(self, group: Optional[str] = None):
-        """Stop monitor thread(s) and kill their sessions. With no arg, stops both."""
+    def is_nonstop(self, cfg: ModelConfig) -> bool:
+        return f"{cfg.site}:{cfg.name}" in self.nonstop
+
+    def stop_monitor(self, group: Optional[str] = None, force: bool = False):
+        """Stop monitor thread(s) and kill their sessions. With no arg, stops
+        both. Non-stop models keep recording unless force=True (app exit)."""
         groups = [group] if group else ["recorder", "saved"]
         for g in groups:
             self._running[g] = False
         with self._lock:
             victims = []
             for cfg in self.models.values():
-                if not cfg.session:
+                if not cfg.session or (not force and self.is_nonstop(cfg)):
                     continue
                 # Only kill sessions whose groups are ALL being stopped
                 # (so a shared-group model keeps recording under the other monitor)
@@ -1101,13 +1110,14 @@ class StreamRecorder:
 
     def stop_all_recordings(self) -> int:
         """Force-stop every active download on every site without touching
-        the monitor threads. Returns how many sessions were stopped."""
+        the monitor threads. Non-stop models keep recording. Returns how
+        many sessions were stopped."""
         with self._lock:
-            self._cb_queued.clear()         # queued Chaturbate starts too
+            self._cb_queued &= self.nonstop  # queued Chaturbate starts too
             victims = []
             tracked_procs = set()
             for cfg in self.models.values():
-                if not cfg.session:
+                if not cfg.session or self.is_nonstop(cfg):
                     continue
                 victims.append(cfg.session)
                 if cfg.session.process:
@@ -1134,7 +1144,13 @@ class StreamRecorder:
         # last writer wins cfg.session; the loser used to run forever, immune
         # to this function, invisible to the low-disk guard). Sweeping the
         # full launch history instead of trusting the per-model bookkeeping
-        # means "stop everything" really means everything.
+        # means "stop everything" really means everything. Non-stop sessions
+        # are looked up now, not above: one may have split or restarted into a
+        # new process while the others were stopping.
+        with self._lock:
+            tracked_procs |= {c.session.process for c in self.models.values()
+                              if c.session and c.session.process
+                              and self.is_nonstop(c)}
         with self._all_procs_lock:
             live = [p for p in self._all_procs if p.poll() is None]
             self._all_procs = live
@@ -1230,16 +1246,23 @@ class StreamRecorder:
     def _low_disk_trip(self, free: float):
         """The guard just tripped: log, notify, stop every normal recording."""
         with self._lock:
-            has_active = any(c.session for c in self.models.values())
+            has_active = any(c.session and not self.is_nonstop(c)
+                             for c in self.models.values())
+            kept = sum(1 for c in self.models.values()
+                       if c.session and self.is_nonstop(c))
         self._log(f"⛔ LOW DISK: {free:.1f} GB free on the output drive "
                   f"(< {self.low_disk_stop_gb:.0f} GB) — stopping all "
                   f"downloads; new recordings blocked until free space "
                   f"reaches {self.low_disk_resume_gb:.0f} GB or the guard "
-                  f"is disabled in Settings.")
+                  f"is disabled in Settings."
+                  + (f" {kept} Non-stop recording(s) keep going."
+                     if kept else ""))
         if self.on_notification:
             self.on_notification(
                 "Low disk space",
-                f"Only {free:.1f} GB free — all recordings stopped. "
+                f"Only {free:.1f} GB free — "
+                f"{'all but Non-stop' if self.nonstop else 'all'} "
+                f"recordings stopped. "
                 f"Recording resumes automatically at "
                 f"{self.low_disk_resume_gb:.0f} GB free (or disable the "
                 f"disk guard).")
@@ -1638,7 +1661,8 @@ class StreamRecorder:
             return   # another thread already started a session for this model
         # Low-disk guard: refuse every start (manual REC, auto-rec, restart)
         # while the output drive is below the threshold.
-        free = self.low_disk_blocked()
+        # Non-stop models are exempt.
+        free = None if self.is_nonstop(cfg) else self.low_disk_blocked()
         if free is not None:
             self._low_disk_tripped = True
             now = time.time()
@@ -1694,16 +1718,17 @@ class StreamRecorder:
     def _session_watch_loop(self):
         """Handles split, stall detection, and ffmpeg-exit → OFFLINE
         transitions for any active session WHEN THE MONITOR IS OFF.
-        When the monitor is running it already does these checks, so this
-        loop idles to avoid duplicated work and race conditions."""
+        A running monitor already does these checks for its own group, so
+        those sessions are skipped to avoid duplicated work and races."""
         while True:
             time.sleep(60)
-            # Skip entirely while any monitor is running — it handles sessions
-            if any(self._running.values()):
-                continue
-            self._enforce_low_disk_guard()
+            if not any(self._running.values()):
+                self._enforce_low_disk_guard()
+            # Per model, not "any monitor running": a Non-stop recording can
+            # outlive its own monitor while the other one is still on.
             with self._lock:
-                active = [c for c in self.models.values() if c.session]
+                active = [c for c in self.models.values() if c.session
+                          and not any(self._running.get(g) for g in c.groups)]
             for cfg in active:
                 if not cfg.session:
                     continue
@@ -1741,7 +1766,7 @@ class StreamRecorder:
             except OSError as e:
                 self._log(f"{cfg.name}: couldn't rename first part to _part001: {e}")
         session.part += 1
-        if self.low_disk_blocked() is not None:
+        if not self.is_nonstop(cfg) and self.low_disk_blocked() is not None:
             # Low-disk guard tripped between ticks — don't open the next part.
             cfg.session = None
             self._set_status(cfg, ModelStatus.OFFLINE, "")

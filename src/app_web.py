@@ -220,7 +220,10 @@ class WebCore:
             autostart=lambda: self.settings.brec_autostart,
             quality=lambda: self.settings.brec_quality,
             minimized=lambda: self.settings.brec_minimized,
-            low_disk=self.recorder.check_low_disk)
+            low_disk=self.recorder.check_low_disk,
+            nonstop=lambda name: f"chaturbate:{name.lower()}" in self.recorder.nonstop,
+            on_window_stop=lambda name: self.after(
+                0, lambda: self._brec_window_stopped(name)))
         # Player tiles watch browser recordings through the relay (/b/...).
         cb_relay.set_local_provider(self.brec.serve)
 
@@ -521,7 +524,8 @@ class WebCore:
         self.settings.models = [
             {"name": k.split(":")[1], "site": k.split(":")[0],
              "auto_rec": self._auto_rec.get(k, False),
-             "max_q": self._model_q.get(k, 0)}
+             "max_q": self._model_q.get(k, 0),
+             "nonstop": k in self.recorder.nonstop}
             for k in row_keys
         ]
         self.settings.saved_models = [
@@ -549,6 +553,8 @@ class WebCore:
                 key = f"{s}:{n}"
                 self._rows[key] = True
                 self._auto_rec[key] = bool(m.get("auto_rec", False))
+                if m.get("nonstop"):
+                    self.recorder.nonstop.add(key)
                 q = int(m.get("max_q", 0) or 0)
                 if q:
                     self._model_q[key] = q
@@ -652,6 +658,7 @@ class WebCore:
             if self._saved_key(name, site) not in self._saved_data:
                 self._ranks.pop(self._rank_key(name, site), None)
         self._auto_rec.pop(key, None)
+        self.recorder.nonstop.discard(key)
         self._model_q.pop(key, None)
         self._size_cache.pop(key, None)
         self._persist_models()
@@ -660,6 +667,31 @@ class WebCore:
     def _set_auto(self, key: str, val: bool):
         self._auto_rec[key] = val
         self._persist_models()
+
+    def _brec_window_stopped(self, name: str):
+        """■ Stop in a room window also turns AUTO off, so the next check
+        doesn't start the model again."""
+        key = f"chaturbate:{name.lower()}"
+        if self._auto_rec.get(key):
+            self._set_auto(key, False)
+            self._log_add(f"AUTO off: {name} (stopped in its window)", "warn")
+
+    def _set_nonstop(self, keys: list, val: bool):
+        # Replaced, never mutated in place: worker threads read the set.
+        cur = set(self.recorder.nonstop)
+        self.recorder.nonstop = (cur | set(keys)) if val else (cur - set(keys))
+        self._persist_models()
+        names = ", ".join(k.split(":", 1)[1] for k in keys)
+        self._log_add(f"Non-stop {'on' if val else 'off'}: {names}", "accent")
+
+    def _nonstop_live(self) -> int:
+        """Non-stop models recording right now (normal or browser)."""
+        ns = self.recorder.nonstop
+        live = {k for k, c in list(self.recorder.models.items())
+                if k in ns and c.session}
+        live |= {k for k in (f"chaturbate:{s.name.lower()}"
+                             for s in self.brec.active()) if k in ns}
+        return len(live)
 
     @staticmethod
     def _stars(rank: int) -> str:
@@ -875,9 +907,13 @@ class WebCore:
         with self._rows_lock:
             row_keys = list(self._rows)
         for key in row_keys:
-            self._auto_rec[key] = False
+            if key not in self.recorder.nonstop:
+                self._auto_rec[key] = False
         self._persist_models()
-        self._log_add("Stopping all downloads…", "warn")
+        kept = self._nonstop_live()
+        self._log_add("Stopping all downloads…"
+                      + (f" ({kept} Non-stop keep recording)" if kept else ""),
+                      "warn")
         threading.Thread(target=self.recorder.stop_all_recordings,
                          daemon=True, name="stop-all-dl").start()
         n = self.brec.stop_everything()
@@ -894,8 +930,10 @@ class WebCore:
             self._toggle_monitor_recorder()
         if self._monitoring_saved:
             self._toggle_monitor_saved()
+        # Non-stop models stay in the list, still recording.
+        nonstop = set(self.recorder.nonstop)
         with self._rows_lock:
-            row_keys = list(self._rows)
+            row_keys = [k for k in self._rows if k not in nonstop]
         for key in row_keys:
             self._auto_rec[key] = False
         self._persist_models()
@@ -1457,7 +1495,7 @@ class WebCore:
             except Exception:
                 pass
             try:
-                self.recorder.stop_monitor()
+                self.recorder.stop_monitor(force=True)
             except Exception:
                 pass
             try:
@@ -1732,7 +1770,15 @@ class WebCore:
         tally, total = self._dashboard_counts()
         keys = ("total", "recording", "online", "offline", "browser")
         sites = {lbl: dict(zip(keys, tally[s])) for s, lbl in _DASH_SITES}
-        return {"ok": True, "sites": sites, "all": dict(zip(keys, total))}
+        # Bytes downloaded per site since the app started. Browser recordings
+        # download in their own windows, not through the relay.
+        used = cb_relay.bytes_by_site()
+        used["chaturbate"] = (used.get("chaturbate", 0)
+                              + self.brec.bytes_downloaded())
+        for s, lbl in _DASH_SITES:
+            sites[lbl]["data"] = used.get(s, 0)
+        return {"ok": True, "sites": sites,
+                "all": {**dict(zip(keys, total)), "data": sum(used.values())}}
 
     def snapshot(self, log_after: int = 0, pipe_after: int = 0) -> dict:
         models = []
@@ -1757,6 +1803,7 @@ class WebCore:
                 "key": key, "name": name, "site": site, "status": status,
                 "file": fname, "size": size,
                 "auto": self._auto_rec.get(key, False),
+                "nonstop": key in self.recorder.nonstop,
                 "rank": self._get_rank(name, site),
                 "saved": self._saved_key(name, site) in self._saved_data,
                 "q": self._model_q.get(key, 0),
@@ -1984,10 +2031,20 @@ class Bridge:
     def record(self, keys, start):
         """REC / Stop (toolbar, row menus, Player). Chaturbate refuses normal
         recording, so where Browser recording can run, REC opens a room
-        window for Chaturbate models and Stop closes (saves) it."""
+        window for Chaturbate models and Stop closes (saves) it. Stopping a
+        selection of several models leaves Non-stop ones recording; stopping
+        one model on its own always stops it."""
         c = self._core
         brec_ok = c._browser_rec_available()
         cb, msg = [], ""
+        keys = list(keys or [])
+        if not bool(start) and len(keys) > 1:
+            kept = [k for k in keys if k in c.recorder.nonstop]
+            if kept:
+                keys = [k for k in keys if k not in c.recorder.nonstop]
+                msg = (f"{len(kept)} Non-stop model(s) not stopped. "
+                       "Stop each one on its own.")
+                c._log_add(msg, "warn")
         for name, site in self._split_keys(keys):
             if bool(start):
                 if site == "chaturbate" and brec_ok:
@@ -2023,6 +2080,15 @@ class Bridge:
                 c._auto_rec[k] = not c._auto_rec.get(k, False)
             c._persist_models()
         c.after(0, _do)
+        return {"ok": True}
+
+    def set_nonstop(self, keys, enabled):
+        c = self._core
+        with c._rows_lock:
+            ks = [str(k) for k in (keys or []) if k in c._rows]
+        if not ks:
+            return {"ok": False, "error": "not in recorder"}
+        c.after(0, lambda: c._set_nonstop(ks, bool(enabled)))
         return {"ok": True}
 
     def remove(self, keys):

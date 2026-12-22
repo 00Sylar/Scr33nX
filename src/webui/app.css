@@ -165,6 +165,9 @@ input::placeholder { color: var(--text-3); }
 .dash-row .c.dim { color: var(--text-3); }
 .bar { height: 4px; border-radius: var(--r-full); background: var(--bg-0); overflow: hidden;
        display: flex; margin: 3px 0 9px; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5); }
+.dash-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 2px 0 8px; }
+.dash-bar .bar { flex: 1; margin: 0; }
+.dash-data { font-family: var(--font-mono); font-size: 10px; color: var(--text-2); white-space: nowrap; }
 .bar i { display: block; }
 .bar i.rec { background: linear-gradient(90deg, var(--red), var(--red-bright)); box-shadow: 0 0 6px var(--red); }
 .bar i.br  { background: repeating-linear-gradient(135deg, #ff8a80 0 4px, #c62828 4px 8px); }
@@ -223,7 +226,7 @@ input::placeholder { color: var(--text-3); }
 }
 .gr {
   display: grid;
-  grid-template-columns: 40px minmax(160px, 1.4fr) 118px 150px minmax(220px, 2fr) 92px 64px 64px;
+  grid-template-columns: 40px minmax(160px, 1.4fr) 118px 150px minmax(150px, 2fr) 92px 64px 88px 64px;
   align-items: center; column-gap: var(--sp-2);
   padding: 0 var(--sp-3);
 }
@@ -249,6 +252,7 @@ input::placeholder { color: var(--text-3); }
 .g-site.closed .tog::after { content: "+"; }
 .g-site .tog:hover { color: var(--red-bright); border-color: var(--red-line); }
 .g-site small { color: var(--text-3); font-weight: 400; letter-spacing: 0; }
+.g-site .g-data { color: var(--text-2); font-family: var(--font-mono); }
 .site-rows.collapsed { display: none; }
 
 .row {
@@ -734,7 +738,7 @@ input[type="range"]::-webkit-slider-thumb:hover { box-shadow: var(--shadow-sm), 
    active theater tile. Status badge centers in the bar; buttons sit right. */
 .tile-recbtn, .tile-stopbtn { display: none; padding: 3px 10px; font-size: var(--fs-0); }
 .theater-active .tile-recbtn, .theater-active .tile-stopbtn { display: inline-block; }
-.theater-active .tile-recbtn { margin-left: auto; }
+.theater-active .tile-recbtn, .theater-active .tile-stopbtn, .theater-active .tile-auto { order: 1; }
 /* AUTO toggle: big theater tile only (grid + strip tiles stay clean) */
 .tile-auto { display: none; }
 .theater-active .tile-auto {
@@ -750,7 +754,8 @@ input[type="range"]::-webkit-slider-thumb:hover { box-shadow: var(--shadow-sm), 
    theater thumbnail strip. */
 .theater-active .tile-star { display: flex; align-items: center; }
 .theater-active .tile-info { position: relative; }
-.theater-active .tile-info .st { position: absolute; left: 50%; transform: translateX(-50%); margin-left: 0; }
+/* centered in the space between the name side and the buttons */
+.theater-active .tile-info .st { margin: 0 auto; }
 .player-grid .tile-star { display: flex; flex-basis: 100%; margin-top: -2px; }
 
 .playerpick-list { max-height: 320px; overflow-y: auto; margin-top: var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-sm); }
@@ -881,7 +886,10 @@ body.ts-selecting, body.ts-selecting * { user-select: none; -webkit-user-select:
   #rows .row.gr > :nth-child(5) { display: none; }
   #rows .row.gr > :nth-child(6) { grid-area: size; justify-self: end; font-size: var(--fs-0); }
   #rows .row.gr > :nth-child(7) { grid-area: auto; justify-self: center; }
-  #rows .row.gr > :nth-child(8) { grid-area: saved; justify-self: center; }
+  /* Non-stop: a ∞ after the name; switched from ⋯ */
+  #rows .row.gr > :nth-child(8) { display: none; }
+  #rows .row.nonstop .name::after { content: " ∞"; color: var(--red-bright); }
+  #rows .row.gr > :nth-child(9) { grid-area: saved; justify-self: center; }
 
   /* saved rows stay one line (the list is virtualized at a fixed height) */
   .row.gr-s { grid-template-columns: 26px minmax(0, 1fr) auto auto; }
@@ -914,9 +922,12 @@ body.ts-selecting, body.ts-selecting * { user-select: none; -webkit-user-select:
      AUTO · REC · Stop (the ::after is a zero-height row break). */
   .theater-active .tile-info { row-gap: 2px; }
   .theater-active .tile-info::after { content: ""; order: 5; flex-basis: 100%; height: 0; }
-  .theater-active .tile-info .st { position: static; transform: none; order: 4; margin-left: auto; }
+  .theater-active .tile-info .st { order: 4; margin: 0 0 0 auto; }
   .theater-active .tile-site { order: 6; }
   .theater-active .tile-auto { order: 7; margin-left: auto; }
+  .theater-active .tile-ns { margin-left: 0; }
+  .tile-ns .ns-txt { display: none; }              /* no room: just ∞ */
+  .tile-ns::after { content: "∞"; }
   .theater-active .tile-recbtn { order: 8; margin-left: 0; }
   .theater-active .tile-stopbtn { order: 9; }
   /* Strip thumbnails: one tight line — name + status dot. */

@@ -1889,6 +1889,8 @@ class StreamRecorderApp(tk.Tk):
                 "Force-stop ALL active downloads and uncheck AUTO on every model?"):
             return
         for key in list(self._rows):
+            if key in self.recorder.nonstop:
+                continue
             self._auto_rec[key] = False
             if self._tree.exists(key):
                 self._tree.set(key, "auto", "☐")
@@ -1926,7 +1928,8 @@ class StreamRecorderApp(tk.Tk):
         if self._monitoring_saved:
             self._toggle_monitor_saved()
         # Uncheck every AUTO now (the tree rows go away once stops complete).
-        row_keys = list(self._rows)
+        # Non-stop models stay in the list, still recording.
+        row_keys = [k for k in self._rows if k not in self.recorder.nonstop]
         for key in row_keys:
             self._auto_rec[key] = False
             if self._tree.exists(key):
@@ -1960,6 +1963,8 @@ class StreamRecorderApp(tk.Tk):
     def _api_stop_all(self):
         """API: same as the Stop-All button but without the confirm dialog."""
         for key in list(self._rows):
+            if key in self.recorder.nonstop:
+                continue
             self._auto_rec[key] = False
             if self._tree.exists(key):
                 self._tree.set(key, "auto", "☐")
@@ -2012,7 +2017,7 @@ class StreamRecorderApp(tk.Tk):
         self._save_settings()
         def _shutdown():
             try:
-                self.recorder.stop_monitor()
+                self.recorder.stop_monitor(force=True)
             except Exception:
                 pass
             if hasattr(self, "pipeline"):
@@ -2218,6 +2223,7 @@ class StreamRecorderApp(tk.Tk):
             self._tree.delete(key)
         self._rows.pop(key, None)
         self._auto_rec.pop(key, None)
+        self.recorder.nonstop.discard(key)
         self._model_q.pop(key, None)
         self._checked.discard(key)
         # Drop the rank if the model is now on neither list (no orphans).
@@ -2254,6 +2260,7 @@ class StreamRecorderApp(tk.Tk):
                 self._tree.delete(key)
             self._rows.pop(key, None)
             self._auto_rec.pop(key, None)
+            self.recorder.nonstop.discard(key)
             self._model_q.pop(key, None)
             self._checked.discard(key)
             site_id = f"_site_{site}"
@@ -5018,6 +5025,7 @@ class StreamRecorderApp(tk.Tk):
                 "site": k.split(":")[0],
                 "auto_rec": self._auto_rec.get(k, False),
                 "max_q": self._model_q.get(k, 0),
+                "nonstop": k in self.recorder.nonstop,
             }
             for k in self._rows
         ]
@@ -5050,6 +5058,8 @@ class StreamRecorderApp(tk.Tk):
             if n and s:
                 self.recorder.add_model(n, s, "recorder")
                 self._insert_model(n, s, auto_rec=bool(m.get("auto_rec", False)))
+                if m.get("nonstop"):    # set in the default UI
+                    self.recorder.nonstop.add(f"{s}:{n}")
                 q = int(m.get("max_q", 0) or 0)
                 if q:
                     self._model_q[f"{s}:{n}"] = q
@@ -5379,7 +5389,7 @@ class StreamRecorderApp(tk.Tk):
         # freeze, then destroy from the Tk thread.
         def _shutdown():
             try:
-                self.recorder.stop_monitor()
+                self.recorder.stop_monitor(force=True)
             except Exception:
                 pass
             if hasattr(self, "pipeline"):

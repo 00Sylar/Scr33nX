@@ -84,13 +84,14 @@
           <button class="btn rec m-hide" id="b-rec">▶ REC</button>
           <button class="btn m-hide" id="b-stop">⏹ Stop</button>
           <button class="btn m-hide" id="b-auto">☑ Toggle AUTO</button>
+          <button class="btn m-hide" id="b-nonstop" title="Non-stop models ignore Stop All, Clear Recorder, Stop Monitor and the low-disk guard. Only stopping the model on its own ends its recording.">∞ Non-stop</button>
           <span class="vsep"></span>
           <button class="btn danger m-hide" id="b-remove">✕ Remove</button>
           <button class="btn danger m-hide" id="b-remoff">✕ Remove Offline</button>
           <button class="btn m-hide" id="b-addsaved">★ Add to Saved</button>
           <span class="vsep"></span>
           <div class="search"><input id="rec-filter" placeholder="Filter models…" spellcheck="false"></div>
-          <button class="btn m-only tb-more" data-sel="b-rec,b-stop,b-auto,b-remove,b-addsaved" data-menu="btn-monitor|b-remoff,b-clear,b-stopall" title="More actions">⋯</button>
+          <button class="btn m-only tb-more" data-sel="b-rec,b-stop,b-auto,b-nonstop,b-remove,b-addsaved" data-menu="btn-monitor|b-remoff,b-clear,b-stopall" title="More actions">⋯</button>
           <span class="m-break"></span>
           <button class="btn m-only tb-sort" id="rec-sort" data-tab="rec">Sort ▾</button>
           <div class="msf" id="rec-msf" data-tab="rec">
@@ -133,6 +134,7 @@
               <span>Current file</span>
               <span class="sortable" data-col="size" style="text-align:right">Size <i></i></span>
               <span class="sortable" data-col="auto" style="text-align:center">Auto <i></i></span>
+              <span class="sortable" data-col="nonstop" style="text-align:center" title="Only stopping the model on its own ends its recording">Non-stop <i></i></span>
               <span class="sortable" data-col="saved" style="text-align:center">Saved <i></i></span>
             </div>
             <div id="rows"></div>

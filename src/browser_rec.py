@@ -1065,6 +1065,8 @@ class _Session:
         self.mgr.log(f"Browser rec: {self.name} " +
                      ("paused (not saving)" if paused else "recording again (new part)"),
                      "warn" if paused else "accent")
+        if paused:
+            self.mgr.on_window_stop(self.name)
         return paused
 
     def _ui_state(self):
@@ -1323,11 +1325,14 @@ class BrowserRecorder:
 
     def __init__(self, log, output_dir, ffmpeg, max_size_mb=lambda: 0,
                  dim=0, autostart=lambda: True, quality=lambda: 0,
-                 minimized=lambda: False, low_disk=lambda: None):
+                 minimized=lambda: False, low_disk=lambda: None,
+                 nonstop=lambda name: False, on_window_stop=lambda name: None):
         self.log, self.output_dir, self.ffmpeg = log, output_dir, ffmpeg
         self._max_size_mb = max_size_mb
         self.minimized = minimized      # open new room windows minimized
         self._low_disk = low_disk       # low-disk guard: free GB while it blocks, else None
+        self.nonstop = nonstop         # nonstop(name): Stop All / low disk don't stop it
+        self.on_window_stop = on_window_stop   # ■ Stop pressed in a room window
         self.batch_saves = threading.Semaphore(BATCH_SAVES)
         # Dim slider in the room windows: one shared level for every linked
         # window, starting at the Settings default (moving a slider doesn't
@@ -1360,7 +1365,7 @@ class BrowserRecorder:
                     return False
                 if time.time() - s.ended < AUTO_REOPEN_SECS:
                     return False
-        if self.low_disk() is not None:
+        if not self.nonstop(name) and self.low_disk() is not None:
             return False                 # the guard logged it; try again next check
         self.dismiss(name)
         started, skipped = self.start([name], auto=True)
@@ -1404,7 +1409,12 @@ class BrowserRecorder:
         started, skipped = [], []
         free = self.low_disk()
         if free is not None:
-            return [], [f"{n} (low disk space: {free:.1f} GB free)" for n in names]
+            # Non-stop models may start anyway.
+            skipped = [f"{n} (low disk space: {free:.1f} GB free)"
+                       for n in names if not self.nonstop(n)]
+            names = [n for n in names if self.nonstop(n)]
+            if not names:
+                return [], skipped
         if not auto:                     # you asked for it: lift any AUTO hold
             for n in names:
                 self._hold.discard(n)
@@ -1466,8 +1476,10 @@ class BrowserRecorder:
             return None                  # never block on a failed check
 
     def _low_disk_stop(self):
-        """Low-disk guard tripped: stop and save every open recording."""
-        if not any(not s._finishing for s in self.active()):
+        """Low-disk guard tripped: stop and save every open recording
+        (except Non-stop ones)."""
+        if not any(not s._finishing and not self.nonstop(s.name)
+                   for s in self.active()):
             return
         free = self.low_disk()
         if free is None:
@@ -1478,12 +1490,14 @@ class BrowserRecorder:
 
     def stop_everything(self) -> int:
         """Stop All: stop and save every open recording without waiting.
-        Same as pressing Stop on each. Returns how many were open."""
+        Same as pressing Stop on each, but Non-stop ones keep going.
+        Returns how many were stopped."""
         return self._stop_batch("stopped")
 
     def _stop_batch(self, reason) -> int:
         """Each finish() gets its own thread, so all stop writing now."""
-        todo = [s for s in self.active() if not s._finishing]
+        todo = [s for s in self.active()
+                if not s._finishing and not self.nonstop(s.name)]
         for s in todo:
             s.batch = True
             threading.Thread(target=s.finish, args=(reason,), daemon=True).start()

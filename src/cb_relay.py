@@ -199,7 +199,7 @@ def probe_chaturbate(names: list) -> bool | None:
             r = _get(hls, "chaturbate", 15, guard=False)
         except requests.RequestException:
             return False
-        _count(len(r.content))
+        _count(len(r.content), "chaturbate")
         logger.info("[CB guard] probe %s: HTTP %s", name, r.status_code)
         return 200 <= r.status_code < 300
     return None
@@ -211,18 +211,26 @@ def probe_chaturbate(names: list) -> bool | None:
 
 _bytes_lock = threading.Lock()
 _bytes_total = 0
+_bytes_by_site: dict[str, int] = {}    # `mode` is the site name
 
 
-def _count(n: int):
+def _count(n: int, mode: str):
     global _bytes_total
     with _bytes_lock:
         _bytes_total += n
+        _bytes_by_site[mode] = _bytes_by_site.get(mode, 0) + n
 
 
 def bytes_downloaded() -> int:
     """Total bytes fetched from upstream CDNs since process start."""
     with _bytes_lock:
         return _bytes_total
+
+
+def bytes_by_site() -> dict[str, int]:
+    """The same total split per site (dashboard's data-used figures)."""
+    with _bytes_lock:
+        return dict(_bytes_by_site)
 
 
 # ── Segment prefetch cache ────────────────────────────────────────────────────
@@ -459,7 +467,7 @@ def _prefetch_one(url: str, mode: str, entry: _Entry, rec: bool = True):
             fail = str(r.status_code) if r.status_code in (403, 404) else \
                 ("5xx" if r.status_code >= 500 else f"http{r.status_code}")
         entry.ctype = r.headers.get("Content-Type", "application/octet-stream")
-        _count(len(entry.data))
+        _count(len(entry.data), mode)
         if 200 <= r.status_code < 300:
             with _state_lock:
                 _fetched[url] = time.monotonic()
@@ -930,7 +938,7 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 self.send_error(502)
                 return
-            _count(len(r.content))
+            _count(len(r.content), mode)
             status = r.status_code
             text = r.content.decode("utf-8", "replace")
             if mode == "chaturbate":
@@ -982,7 +990,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(502)
             return
         data = r.content
-        _count(len(data))
+        _count(len(data), mode)
         ctype = r.headers.get("Content-Type", "application/octet-stream")
         with _stats_lock:
             _stats["init_get"] += 1
@@ -1016,7 +1024,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             for chunk in r.iter_content(65536):
                 ratelimit.DOWNLOAD.consume(len(chunk))
-                _count(len(chunk))
+                _count(len(chunk), mode)
                 self.wfile.write(chunk)
             if 200 <= r.status_code < 300:
                 ok = True

@@ -329,6 +329,17 @@ function setToggleBtn(btn, on, offText, onText) {
   btn.classList.toggle("stop", on);
 }
 
+function dataSize(b) {
+  b = b || 0;
+  return b >= 1099511627776 ? (b / 1099511627776).toFixed(2) + " TB"
+       : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB"
+       : (b / 1048576).toFixed(0) + " MB";
+}
+// "↓ 3.2 GB" next to each site's name in the Recorder list.
+function siteData(site) {
+  const c = S && S.dash && S.dash.sites[SITE_SHORT[site]];
+  return c && c.data ? `↓ ${dataSize(c.data)}` : "";
+}
 let _dashHtml = "";
 function renderDash(d) {
   // LIVE = normal recordings + Browser recording windows.
@@ -342,16 +353,18 @@ function renderDash(d) {
         <span class="c ${c.online ? "on" : "dim"}">${c.online}</span>
         <span class="c off">${c.offline}</span>`;
   };
+  const used = (c) => `<span class="dash-data" title="Data downloaded since Scr33nX started">↓ ${dataSize(c.data)}</span>`;
   const w = (n, t) => Math.max(n / t * 100, n ? 6 : 0);
   let html = "";
   for (const [chip, c] of Object.entries(d.sites)) {
     if (!c.total) continue;
     html += `
       <div class="dash-row"><span class="chip">${chip}</span>${cells(c)}</div>
-      <div class="bar"><i class="rec" style="width:${w(c.recording, c.total)}%"></i><i class="br" style="width:${w(c.browser || 0, c.total)}%"></i><i class="on" style="width:${w(c.online, c.total)}%"></i></div>`;
+      <div class="dash-bar"><div class="bar"><i class="rec" style="width:${w(c.recording, c.total)}%"></i><i class="br" style="width:${w(c.browser || 0, c.total)}%"></i><i class="on" style="width:${w(c.online, c.total)}%"></i></div>${used(c)}</div>`;
   }
   html += `
-    <div class="dash-row all"><span class="chip">ALL</span>${cells(d.all)}</div>`;
+    <div class="dash-row all"><span class="chip">ALL</span>${cells(d.all)}</div>
+    <div class="dash-bar">${used(d.all)}</div>`;
   if (html !== _dashHtml) { _dashHtml = html; $("dash-rows").innerHTML = html; }
 }
 
@@ -370,6 +383,7 @@ function cmpModels(a, b, col, dir) {
     case "status": x = statusW(a); y = statusW(b); break;
     case "size":   x = parseSize(a.size); y = parseSize(b.size); break;
     case "auto":   x = a.auto ? 0 : 1; y = b.auto ? 0 : 1; break;
+    case "nonstop": x = a.nonstop ? 0 : 1; y = b.nonstop ? 0 : 1; break;
     case "saved":  x = a.saved ? 0 : 1; y = b.saved ? 0 : 1; break;
     default:       x = a.name; y = b.name;
   }
@@ -404,6 +418,7 @@ function recRowHtml(m) {
     <span class="file">${esc(m.file || "—")}</span>
     <span class="size">${esc(m.size || "—")}</span>
     <span class="switch ${m.auto ? "on" : ""}" data-auto="${esc(m.key)}" title="Auto-record"></span>
+    <span class="switch ns ${m.nonstop ? "on" : ""}" data-nonstop="${esc(m.key)}" title="Non-stop: only stopping this model on its own ends its recording"></span>
     <span class="saved-check ${m.saved ? "" : "no"}">${m.saved ? "✓" : "—"}</span>`;
 }
 
@@ -434,7 +449,7 @@ function renderRec(models) {
       const closed = collapsed.rec.has(site);
       html += `<div class="g-site ${closed ? "closed" : ""}">
         <button class="tog" data-tog="rec:${esc(site)}"></button>
-        ${SITE_LABEL[site] || site.toUpperCase()}<small>${list.length} models</small></div>
+        ${SITE_LABEL[site] || site.toUpperCase()}<small>${list.length} models</small><small class="g-data" data-site="${esc(site)}" title="Data downloaded since Scr33nX started">${siteData(site)}</small></div>
         <div class="site-rows ${closed ? "collapsed" : ""}">`;
       for (const m of list)
         html += `<div class="row gr ${m.status === "recording" ? "recording" : ""}"
@@ -444,6 +459,10 @@ function renderRec(models) {
     container.innerHTML = html;
     container.querySelectorAll(".row").forEach(el => rowEls.set(el.dataset.key, el));
   }
+  container.querySelectorAll(".g-data").forEach(el => {
+    const t = siteData(el.dataset.site);
+    if (el.textContent !== t) el.textContent = t;
+  });
   const byKey = new Map(models.map(m => [m.key, m]));
   for (const [key, el] of rowEls) {
     const m = byKey.get(key);
@@ -453,7 +472,7 @@ function renderRec(models) {
     // optimistically, so the next tick re-syncs it from the snapshot.)
     const wantLnk = lnkHtml(m.aka, m.status);
     const stv = stView(keySite(key), m.name, m.status);
-    const rsig = `${m.status}|${stv.txt}|${m.file}|${m.size}|${m.auto ? 1 : 0}|${m.rank}|${m.saved ? 1 : 0}|`
+    const rsig = `${m.status}|${stv.txt}|${m.file}|${m.size}|${m.auto ? 1 : 0}|${m.nonstop ? 1 : 0}|${m.rank}|${m.saved ? 1 : 0}|`
       + `${sel.rec.has(key) ? 1 : 0}|${checked.rec.has(key) ? 1 : 0}|${wantLnk}`;
     if (el._sig === rsig) continue;
     el._sig = rsig;
@@ -464,7 +483,9 @@ function renderRec(models) {
     st.querySelector(".st-txt").textContent = stv.txt;
     setText(el, ".file", m.file || "—");
     setText(el, ".size", m.size || "—");
-    el.querySelector(".switch").classList.toggle("on", m.auto);
+    el.querySelector(".switch[data-auto]").classList.toggle("on", m.auto);
+    el.querySelector(".switch.ns").classList.toggle("on", !!m.nonstop);
+    el.classList.toggle("nonstop", !!m.nonstop);
     const stars = el.querySelector(".stars");
     if (stars.dataset.rank !== String(m.rank)) {
       stars.dataset.rank = m.rank;
@@ -1208,6 +1229,18 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const ns = e.target.closest(".switch[data-nonstop]");
+  if (ns && API) {
+    const on = !ns.classList.contains("on");
+    ns.classList.toggle("on", on);
+    const nsRow = ns.closest(".row");
+    if (nsRow) nsRow._sig = null;       // optimistic flip → re-sync next tick
+    const nsTile = ns.closest("[data-tile]");
+    if (nsTile) nsTile._ps = null;
+    API.set_nonstop([ns.dataset.nonstop], on);
+    return;
+  }
+
   const star = e.target.closest(".stars[data-stars] i");
   if (star && API) {
     const wrap = star.parentElement;
@@ -1622,10 +1655,11 @@ function tileContextItems(t) {
       closeItem, "hr",
       { label: `▶  Start Recording  ${m.name}`,
         action: () => confirmCrossSiteRec(keys, () => recKeys(keys, true)) },
-      { label: "⏹  Stop Recording", action: () => API.record(keys, false) },
+      { label: "⏹  Stop Recording", action: () => recKeys(keys, false) },
       m.site === "chaturbate"
         ? { label: "🎥  Browser Record", action: () => browserRec(keys) } : null,
       { label: `${m.auto ? "☑" : "☐"}  Auto-Record`, action: () => API.toggle_auto(keys) },
+      { label: `${m.nonstop ? "☑" : "☐"}  Non-stop`, action: () => toggleNonstop(keys) },
       { label: `🎞  Max Quality  (${m.q ? m.q + "p" : "Default"})`, sub: qualitySub(keys, m.q) },
       "hr",
       m.saved
@@ -1703,10 +1737,11 @@ document.addEventListener("contextmenu", (e) => {
     const items = single ? [
       { label: `▶  Start Recording  ${m.name}`,
         action: () => confirmCrossSiteRec(keys, () => recKeys(keys, true)) },
-      { label: "⏹  Stop Recording", action: () => API.record(keys, false) },
+      { label: "⏹  Stop Recording", action: () => recKeys(keys, false) },
       m.site === "chaturbate"
         ? { label: "🎥  Browser Record", action: () => browserRec(keys) } : null,
       { label: `${m.auto ? "☑" : "☐"}  Auto-Record`, action: () => API.toggle_auto(keys) },
+      { label: `${m.nonstop ? "☑" : "☐"}  Non-stop`, action: () => toggleNonstop(keys) },
       { label: `🎞  Max Quality  (${m.q ? m.q + "p" : "Default"})`, sub: qualitySub(keys, m.q) },
       "hr",
       m.saved
@@ -1731,10 +1766,11 @@ document.addEventListener("contextmenu", (e) => {
     ] : [
       { label: `▶  Start Recording  (${n} selected)`,
         action: () => confirmCrossSiteRec(keys, () => recKeys(keys, true)) },
-      { label: `⏹  Stop Recording  (${n} selected)`, action: () => API.record(keys, false) },
+      { label: `⏹  Stop Recording  (${n} selected)`, action: () => recKeys(keys, false) },
       keys.some(k => k.startsWith("chaturbate:"))
         ? { label: `🎥  Browser Record  (${n} selected)`, action: () => browserRec(keys) } : null,
       { label: `☑  Toggle AUTO  (${n} selected)`, action: () => API.toggle_auto(keys) },
+      { label: `∞  Toggle Non-stop  (${n} selected)`, action: () => toggleNonstop(keys) },
       { label: `🎞  Max Quality  (${n} selected)`, sub: qualitySub(keys, null) },
       { label: `⭐  Set Rank  (${n} selected)`, sub: rankSub(keys, false) },
       { label: `🌟  Add to VIP List  (${n})`, action: () => vipRefresh(() => API.vip_add(keys)) },
@@ -2162,6 +2198,8 @@ function loadPlayerTab() {
 // REC/Stop buttons are in every tile's markup but only displayed (via CSS)
 // on the big theater tile — identical markup lets tiles MOVE between the
 // grid / theater containers without being rebuilt, so playback survives.
+const nsTip = (am) => am ? "Non-stop: only stopping this model on its own ends its recording"
+                         : "Add to Recorder to enable Non-stop";
 function tileHtml(t) {
   const st = statusOfTile(t);
   const playing = playerHls.has(t.id);
@@ -2186,6 +2224,7 @@ function tileHtml(t) {
         <button class="btn rec tile-recbtn" data-tile-rec="${t.id}"${st === "online" ? "" : " disabled"}>▶ REC</button>
         <button class="btn tile-stopbtn" data-tile-stop="${t.id}"${st === "recording" ? "" : " disabled"}>⏹ Stop</button>
         <label class="tile-auto${am ? "" : " na"}" title="${am ? "Auto-record when online" : "Add to Recorder to enable Auto-Record"}"><span class="switch${am && am.auto ? " on" : ""}"${am ? ` data-auto="${esc(t.key.toLowerCase())}"` : ""}></span>AUTO</label>
+        <label class="tile-auto tile-ns${am ? "" : " na"}" title="${nsTip(am)}"><span class="switch ns${am && am.nonstop ? " on" : ""}"${am ? ` data-nonstop="${esc(t.key.toLowerCase())}"` : ""}></span><span class="ns-txt">NON-STOP</span></label>
         ${stHtml(t.site, t.name, st)}
       </div>
       <div class="tile-actions" data-phase2-slot></div>
@@ -2352,7 +2391,7 @@ function patchPlayerStatuses() {
       const am = modelByKey(t.key.toLowerCase());
       const want = lnkHtml(akaOf(t.name, t.site), st);
       const stv = stView(t.site, t.name, st);
-      const psig = `${st}|${stv.txt}|${rkey}|${rank}|${am ? (am.auto ? 2 : 1) : 0}|${want}`;
+      const psig = `${st}|${stv.txt}|${rkey}|${rank}|${am ? (am.auto ? 2 : 1) : 0}|${am && am.nonstop ? 1 : 0}|${want}`;
       if (tel._ps !== psig) {
         tel._ps = psig;
         const el = tel.querySelector(".st");
@@ -2386,6 +2425,15 @@ function patchPlayerStatuses() {
                             : "Add to Recorder to enable Auto-Record";
           if (am) sw.dataset.auto = t.key.toLowerCase();
           else delete sw.dataset.auto;
+        }
+        const nsEl = tel.querySelector(".tile-ns");
+        if (nsEl) {
+          const sw = nsEl.querySelector(".switch");
+          sw.classList.toggle("on", !!(am && am.nonstop));
+          nsEl.classList.toggle("na", !am);
+          nsEl.title = nsTip(am);
+          if (am) sw.dataset.nonstop = t.key.toLowerCase();
+          else delete sw.dataset.nonstop;
         }
       }
     }
@@ -2888,9 +2936,16 @@ function needSel(tab) {
 function recKeys(keys, start) {
   API.record(keys, start).then(r => { if (r && r.message) toast(r.message); }).catch(() => {});
 }
+// Switches the whole selection one way: on, unless every model already has it.
+function toggleNonstop(keys) {
+  const set = new Set(keys);
+  const on = (S.models || []).some(m => set.has(m.key) && !m.nonstop);
+  API.set_nonstop(keys, on);
+}
 $("b-rec").addEventListener("click", () => { const k = needSel("rec"); if (k) recKeys(k, true); });
 $("b-stop").addEventListener("click", () => { const k = needSel("rec"); if (k) recKeys(k, false); });
 $("b-auto").addEventListener("click", () => { const k = needSel("rec"); if (k) API.toggle_auto(k); });
+$("b-nonstop").addEventListener("click", () => { const k = needSel("rec"); if (k) toggleNonstop(k); });
 $("b-remove").addEventListener("click", () => {
   const k = needSel("rec");
   if (k) modal("Remove models", `Remove ${k.length} model(s) from the Recorder?\n(Recording models are skipped.)`,
@@ -2904,10 +2959,10 @@ $("b-remoff").addEventListener("click", async () => {
 });
 $("b-addsaved").addEventListener("click", () => { const k = needSel("rec"); if (k) API.add_saved(k); });
 $("b-clear").addEventListener("click", () =>
-  modal("Clear recorder", "Stop everything and remove ALL models from the Recorder?\n\nThis pauses both monitors, force-stops every active download, stops and saves every browser recording, clears AUTO, and empties the Recorder list. Your Saved list is kept, but the Saved scanner is paused so nothing resumes in the background.",
+  modal("Clear recorder", "Stop everything and remove ALL models from the Recorder?\n\nNon-stop models are left alone: they stay in the list and keep recording.\n\nThis pauses both monitors, force-stops every active download, stops and saves every browser recording, clears AUTO, and empties the Recorder list. Your Saved list is kept, but the Saved scanner is paused so nothing resumes in the background.",
         "Clear", () => { API.clear_recorder(); checked.rec.clear(); sel.rec.clear(); }));
 $("b-stopall").addEventListener("click", () =>
-  modal("Stop all downloads", "Force-stop ALL active downloads, stop and save every browser recording, and uncheck AUTO on every model?",
+  modal("Stop all downloads", "Force-stop ALL active downloads, stop and save every browser recording, and uncheck AUTO on every model?\n\nNon-stop models keep recording. To stop one, stop it on its own.",
         "Stop all", () => API.stop_all()));
 $("btn-monitor").addEventListener("click", async () => {
   await API.set_monitor("recorder", $("btn-monitor").classList.contains("go"));

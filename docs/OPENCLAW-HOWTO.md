@@ -43,8 +43,8 @@ Just talk normally. The bot maps your intent to a command:
 | "just watch for her, she's not live" | `record <link> --auto-only` | add + AUTO on, don't force-start |
 | "add her but don't record yet" | `record <link> --no-auto` | add + record now, AUTO off |
 | "stop her" / "stop `<name>`" | `stop <name>` | stop one recording |
-| **"stop everything"** | `stop-all` | stop all downloads, stop and save all browser recordings + clear all AUTO |
-| **"clear the recorder"** / "clean slate" | `clear` | pause **both** monitors, force-stop all downloads, stop and save all browser recordings, clear AUTO, **remove every model** (Saved list kept; scanner paused) |
+| **"stop everything"** | `stop-all` | stop all downloads, stop and save all browser recordings + clear all AUTO (Non-stop models keep recording; stop those one by one with `stop`) |
+| **"clear the recorder"** / "clean slate" | `clear` | pause **both** monitors, force-stop all downloads, stop and save all browser recordings, clear AUTO, **remove every model** (Saved list kept; scanner paused; Non-stop models stay, still recording) |
 | **"dashboard status"** / "how many are live?" | `dashboard` | per-site (CB/SC/CS/MFC) + totals: total / recording / online / offline / browser (Browser recording windows) |
 | **"who's recording?"** / "list what's being recorded" | `models --recording` | list the models recording right now (name, site, rank) |
 | **"who's live?"** / "which of my models are online?" | `models --online` | list tracked models that are live (online or recording); add `--min-rank 4` for "my best models", `--site stripchat` to narrow |
