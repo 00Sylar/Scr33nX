@@ -197,6 +197,10 @@ grouped by date / milestone.
   key. Open it with the link shown under **📱 Web & phone access**.
 
 ### Changed
+- **Removing from Saved Models always asks first.** Whether you remove one
+  model or a whole selection, from the Saved Models tab, the Recorder or a
+  Player tile, Scr33nX now lists the models and waits for you to confirm.
+  Restart Scr33nX to get it.
 - The app window now keeps its browser data between launches (in
   `%LOCALAPPDATA%\Scr33nX\webview`), so the site's age check in Browser
   recording windows and your saved filters survive a restart. Background

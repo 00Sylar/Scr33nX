@@ -157,6 +157,18 @@ function confirmCrossSiteRec(keys, proceed) {
         "Record anyway", proceed);
 }
 
+/* Every "Remove from Saved" goes through here: asks first, names the models. */
+function confirmRemoveSaved(sids) {
+  const names = sids.map(k => lnkLabel(String(k).replace(/^saved:/, "")));
+  const list = names.slice(0, 8).join("\n")
+    + (names.length > 8 ? `\n…and ${names.length - 8} more` : "");
+  modal("Remove from Saved Models",
+        names.length === 1 ? `Remove ${list} from Saved Models?`
+                           : `Remove these ${names.length} models from Saved Models?\n\n${list}`,
+        names.length === 1 ? "Remove" : `Remove ${names.length}`,
+        () => API.saved_remove(sids));
+}
+
 /* ══ global state ══ */
 let API = null;
 let S = null;                       // last snapshot
@@ -1663,7 +1675,7 @@ function tileContextItems(t) {
       { label: `🎞  Max Quality  (${m.q ? m.q + "p" : "Default"})`, sub: qualitySub(keys, m.q) },
       "hr",
       m.saved
-        ? { label: "✕  Remove from Saved Models", action: () => API.saved_remove([`saved:${m.key}`]) }
+        ? { label: "✕  Remove from Saved Models", action: () => confirmRemoveSaved([`saved:${m.key}`]) }
         : { label: "⭐  Add to Saved Models", action: () => API.add_saved(keys) },
       { label: "▶  Preview", action: () => doPreview(m.name, m.site) },
       { label: "⭐  Set Rank", sub: rankSub(keys, false) },
@@ -1698,7 +1710,7 @@ function tileContextItems(t) {
       savedIt.vip ? { label: "🌟  Remove from VIP List", action: () => vipRefresh(() => API.vip_remove(keys)) }
                   : { label: "🌟  Add to VIP List", action: () => vipRefresh(() => API.vip_add(keys)) },
       "hr",
-      { label: "✕  Remove from Saved Models", danger: true, action: () => API.saved_remove(keys) },
+      { label: "✕  Remove from Saved Models", danger: true, action: () => confirmRemoveSaved(keys) },
     ];
   }
   // Orphaned tile — its model isn't tracked anywhere anymore.
@@ -1746,7 +1758,7 @@ document.addEventListener("contextmenu", (e) => {
       "hr",
       m.saved
         ? { label: "✕  Remove from Saved Models",
-            action: () => API.saved_remove([`saved:${k0}`]) }
+            action: () => confirmRemoveSaved([`saved:${k0}`]) }
         : { label: "⭐  Add to Saved Models", action: () => API.add_saved(keys) },
       { label: "▶  Preview", action: () => doPreview(m.name, m.site) },
       { label: "▶  Add to Player", action: () => addPlayerTile(m.name, m.site) },
@@ -1815,7 +1827,7 @@ document.addEventListener("contextmenu", (e) => {
              : { label: "🌟  Add to VIP List", action: () => vipRefresh(() => API.vip_add(keys)) },
       "hr",
       { label: "✕  Remove from Saved Models", danger: true,
-        action: () => API.saved_remove(keys) },
+        action: () => confirmRemoveSaved(keys) },
       ...checkHelpers(tab),
     ] : [
       { label: `＋  Add to Recorder  (${n})`,
@@ -1837,8 +1849,7 @@ document.addEventListener("contextmenu", (e) => {
       { label: `📋  Copy as OneTab List  (${n})`, action: () => API.copy_urls(keys, true, true) },
       "hr",
       { label: `✕  Remove from Saved  (${n})`, danger: true,
-        action: () => modal("Remove from Saved", `Remove ${n} model(s) from Saved Models?`,
-                            "Remove", () => API.saved_remove(keys)) },
+        action: () => confirmRemoveSaved(keys) },
       ...checkHelpers(tab),
     ];
     showMenu(items, e.clientX, e.clientY);

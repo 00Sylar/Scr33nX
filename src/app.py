@@ -1727,9 +1727,8 @@ class StreamRecorderApp(tk.Tk):
             return
         site, name = keys[0].split(":", 1)
         if self._saved_key(name, site) in self._saved_data:
-            for key in keys:
-                s, n = key.split(":", 1)
-                self._remove_saved(self._saved_key(n, s))
+            self._confirm_remove_saved([self._saved_key(*reversed(key.split(":", 1)))
+                                        for key in keys])
         else:
             for key in keys:
                 s, n = key.split(":", 1)
@@ -1811,7 +1810,7 @@ class StreamRecorderApp(tk.Tk):
             sid_check = self._saved_key(name, site)
             if sid_check in self._saved_data:
                 m.add_command(label="✕  Remove from Saved Models",
-                              command=lambda s=sid_check: self._remove_saved(s))
+                              command=lambda s=sid_check: self._confirm_remove_saved([s]))
             else:
                 m.add_command(label="⭐  Add to Saved Models",
                               command=lambda: self._add_to_saved(name, site))
@@ -3990,6 +3989,20 @@ class StreamRecorderApp(tk.Tk):
             self._log_add(f"Removed from Saved Models: {name} ({site})", "warn")
             self._update_saved_btn()
 
+    def _confirm_remove_saved(self, sids: list):
+        """Menu/button removals: ask first. Never call it from the API path."""
+        sids = [s for s in sids if s in self._saved_data]
+        if not sids:
+            return
+        names = "\n".join(f"{self._saved_data[s]['name']} ({self._saved_data[s]['site']})"
+                          for s in sids[:8])
+        if len(sids) > 8:
+            names += f"\n…and {len(sids) - 8} more"
+        what = "this model" if len(sids) == 1 else f"these {len(sids)} models"
+        if messagebox.askyesno("Remove from Saved Models",
+                               f"Remove {what} from Saved Models?\n\n{names}"):
+            self._remove_saved_many(sids)
+
     def _remove_saved_many(self, sids: list):
         for sid in list(sids):
             self._remove_saved(sid, persist=False)
@@ -4079,7 +4092,7 @@ class StreamRecorderApp(tk.Tk):
                           command=lambda t=targets: self._open_in_browser(t, saved=True, force_choose=True))
             m.add_separator()
             m.add_command(label="✕  Remove from Saved Models",
-                          command=lambda t=targets[0]: self._remove_saved(t))
+                          command=lambda t=targets: self._confirm_remove_saved(t))
         else:
             src = "checked" if self._saved_checked else "selected"
             m.add_command(label=f"＋  Add to Recorder  ({n} {src})",
@@ -4092,7 +4105,7 @@ class StreamRecorderApp(tk.Tk):
                           command=lambda t=targets: self._copy_onetab(t, saved=True))
             m.add_separator()
             m.add_command(label=f"✕  Remove from Saved  ({n} {src})",
-                          command=lambda t=targets: self._remove_saved_many(t))
+                          command=lambda t=targets: self._confirm_remove_saved(t))
         # Set Rank submenu — works for one row or the whole selection/check set
         m.add_separator()
         rank_lbl = "Set Rank" if n == 1 else f"Set Rank  ({n})"

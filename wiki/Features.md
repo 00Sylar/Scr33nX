@@ -79,7 +79,8 @@ See [[Recording Internals|Recording-Internals]] for how all of this works.
   open‑tile count is capped by **Max Player tiles** in [[Settings]] (every
   tile is a live stream, so it's also a bandwidth/CPU cap).
 - **Saved Models** tab — view‑only watchlist with online/offline status,
-  import/export, and a background scanner.
+  import/export, and a background scanner. Removing one or several models
+  always asks first and lists them.
 - **⭐ 1–5 star ranks** — rate any model on the Recorder or Saved Models tab
   (click a star, click again to clear; or right‑click → **Set Rank** for a whole
   selection). Sortable **RANK** column, shared per‑model across both tabs and the
