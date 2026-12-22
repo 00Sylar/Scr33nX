@@ -210,6 +210,16 @@ grouped by date / milestone.
 
 ### Fixed
 
+- **Browser recordings no longer stop when a live room freezes.** If the video
+  stopped for a minute, Scr33nX took it as the end of the show, closed the
+  window and left at least 2 minutes unrecorded. Now it checks whether the
+  model is still live and, if so, reloads the room in the same window and
+  keeps recording in a new part.
+- **AUTO no longer overloads the PC.** It opens Browser recording windows one
+  at a time instead of in bursts, and waits while 3 or more rooms are frozen
+  (Non-stop models still open). It also retries a room that showed no video
+  after 10 minutes instead of giving up until the model went offline.
+  Restart Scr33nX to get these fixes.
 - **Speed meter now counts browser recordings.** The ↓ meter ignored them, so
   it could show 0 while dozens of rooms were downloading. They're now in the
   header total, and the **Browser recordings** panel shows each room's speed

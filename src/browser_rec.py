@@ -9,9 +9,11 @@ one download, original quality, no re-encode. Nothing here makes a request of
 its own to the video servers.
 
 The user starts every batch (Saved list → Browser record, max MAX_ACTIVE at a
-time, online models only). Nothing opens by itself and nothing reopens after a
-show ends: a recording finishes after STALL_SECS without new video, when its
-window is closed, or on Stop.
+time, online models only), or AUTO opens a model it sees online. A recording
+finishes when its window is closed, on Stop, or when video stops and the room
+is no longer live. Video that stops while the room IS live (busy PC, network
+drop) isn't the end: the page is reloaded in the same window, one room at a
+time, and the recording goes on in a new part (see _Session._stalled).
 
 Per window:
   * WebResourceRequested blocks what the recording doesn't need (images/GIFs,
@@ -50,8 +52,15 @@ MAX_ACTIVE = 60
 MIRROR_SEGS = 6             # Player-tile mirror: whole segments kept in memory
 MIRROR_IDLE_SECS = 20       # stop mirroring this long after a tile's last request
 AUTO_REOPEN_SECS = 120      # AUTO waits this long after a show ended to reopen
+AUTO_RETRY_SECS = 600       # …and this long after a window that got no video
 OPEN_STAGGER_SECS = 2.0
-STALL_SECS = 60.0          # no new video this long → the show is over
+STALL_SECS = 30.0          # no new video this long → ended, or frozen? (_stalled)
+STALL_RETRY_SECS = 60.0    # still frozen after a reload → look again
+STALL_GIVE_UP_SECS = 900.0 # live but no video for this long → finish
+RELOAD_GAP_SECS = 6.0      # frozen rooms reload one at a time, this far apart
+AUTO_OPEN_GAP_SECS = 10.0  # AUTO opens windows one at a time, this far apart
+BUSY_STALLED = 3           # this many rooms frozen at once → the PC or the
+                           # connection can't keep up: AUTO opens no more
 GAP_SECS = 12.0            # missing file this long → skip it (gap in the file);
                            # leaves time for the page to re-fetch an empty body
 NO_VIDEO_RELOAD_SECS = 45  # no video yet → reload once with websockets allowed
@@ -658,6 +667,15 @@ class _Track:
     def reset_order(self):
         self.next = None
 
+    def restart(self):
+        """The page is being reloaded: drop files that never found their
+        place, and start the next part at a whole segment."""
+        for tmp, _ in list(self.pending.values()) + list(self.unknown.values()):
+            _rm(tmp)
+        self.pending.clear()
+        self.unknown.clear()
+        self.wait_seg = True
+
     def close(self):
         if self.out:
             try:
@@ -699,6 +717,10 @@ class _Session:
         self.started = time.time()
         self.opened_mono = time.monotonic()
         self.last_video = 0.0
+        self.reopen_secs = AUTO_REOPEN_SECS
+        self.stall_next = 0.0       # frozen room: when to look again
+        self.stall_check = False    # a live check is running
+        self.reloads = 0
         self.bytes = 0
         self._down_lock = threading.Lock()
         self._down = collections.deque()    # (arrival, bytes) over SPEED_WINDOW, for speed()
@@ -1167,8 +1189,51 @@ class _Session:
                             "and start again")
                 self.finish(f"no video after 3 minutes{hint}", close=False)
             return
-        if self.state == "recording" and now - self.last_video > STALL_SECS:
-            self.finish("show ended (no new video for 60 s)")
+        if (self.stalled(now) and now >= self.stall_next and not self.stall_check
+                and self.mgr.reload_turn(now)):
+            self.stall_check = True
+            threading.Thread(target=self._stalled, daemon=True,
+                             name=f"browser-rec-stall-{self.name}").start()
+
+    def stalled(self, now=None) -> bool:
+        """Recording, but no new video for STALL_SECS."""
+        return (self.state == "recording" and not self._finishing
+                and (now or time.monotonic()) - self.last_video > STALL_SECS)
+
+    def _stalled(self):
+        """Video stopped: finish if the room isn't live any more, else reload
+        the page in this window and keep recording."""
+        try:
+            try:
+                live = self.mgr.is_live(self.name)
+            except Exception:
+                logger.exception("[browser rec] %s: live check failed", self.name)
+                live = None                 # unknown: treat as still live
+            if self._finishing or not self.stalled():
+                return                      # stopped, or video came back
+            if live is False:
+                self.finish("show ended")
+                return
+            quiet = time.monotonic() - self.last_video
+            if quiet > STALL_GIVE_UP_SECS:
+                self.finish(f"show ended (no new video for {quiet / 60:.0f} min)")
+                return
+            with self.lock:
+                for tr in self.tracks.values():
+                    tr.restart()
+                self._roll_piece()          # the page starts again: new part
+            self.reloads += 1
+            self.stall_next = time.monotonic() + STALL_RETRY_SECS
+            self.mgr.log(f"Browser rec: {self.name} — video froze but the room is "
+                         "still live, reloading it", "warn")
+            win = self.window
+            if win is not None:
+                win.load_url(room_url(self.name))
+        except Exception:
+            logger.exception("[browser rec] %s: reload failed", self.name)
+            self.stall_next = time.monotonic() + STALL_RETRY_SECS
+        finally:
+            self.stall_check = False
 
     def _on_closed(self):
         if not self.finished.is_set():
@@ -1198,9 +1263,9 @@ class _Session:
             self.worker.join(timeout=15)
         logger.info("[browser rec] %s: finishing (%s) — %d bytes, %d gaps, "
                     "%d blocked requests, %d unreadable (%d re-fetched by the page, "
-                    "%d recovered), %d non-200",
+                    "%d recovered), %d non-200, %d reloads",
                     self.name, reason, self.bytes, self.gaps, self.blocked,
-                    self.body_misses, self.refetch_asked, self.refetch_ok, self.non200)
+                    self.body_misses, self.refetch_asked, self.refetch_ok, self.non200, self.reloads)
         with self.lock:
             self.finished.set()
             for tr in self.tracks.values():
@@ -1228,9 +1293,12 @@ class _Session:
             logger.exception("[browser rec] %s: save failed", self.name)
             self.error = f"save failed: {e}"
         self.ended = time.time()
-        # You stopped/closed it, or it failed (may need you, e.g. the age
-        # check): AUTO leaves this model alone until it's been seen offline.
-        if reason in ("stopped", "window closed") or not self.result:
+        # You stopped/closed it, or it failed: AUTO leaves this model alone
+        # until it's been seen offline. No video at all (age check, busy PC):
+        # AUTO tries again after AUTO_RETRY_SECS.
+        if reason.startswith("no video"):
+            self.reopen_secs = AUTO_RETRY_SECS
+        elif reason in ("stopped", "window closed") or not self.result:
             # (A low-disk stop isn't the model's fault: AUTO may reopen it.)
             if reason not in ("app closing", LOW_DISK_REASON):
                 self.mgr._hold.add(self.name)
@@ -1326,13 +1394,18 @@ class BrowserRecorder:
     def __init__(self, log, output_dir, ffmpeg, max_size_mb=lambda: 0,
                  dim=0, autostart=lambda: True, quality=lambda: 0,
                  minimized=lambda: False, low_disk=lambda: None,
-                 nonstop=lambda name: False, on_window_stop=lambda name: None):
+                 nonstop=lambda name: False, on_window_stop=lambda name: None,
+                 is_live=lambda name: None):
         self.log, self.output_dir, self.ffmpeg = log, output_dir, ffmpeg
         self._max_size_mb = max_size_mb
         self.minimized = minimized      # open new room windows minimized
         self._low_disk = low_disk       # low-disk guard: free GB while it blocks, else None
         self.nonstop = nonstop         # nonstop(name): Stop All / low disk don't stop it
         self.on_window_stop = on_window_stop   # ■ Stop pressed in a room window
+        self.is_live = is_live         # is_live(name): True / False / None (unknown)
+        self._next_reload = 0.0
+        self._next_auto = 0.0
+        self._busy_noted = False       # "PC can't keep up" logged for this spell
         self.batch_saves = threading.Semaphore(BATCH_SAVES)
         # Dim slider in the room windows: one shared level for every linked
         # window, starting at the Settings default (moving a slider doesn't
@@ -1363,10 +1436,17 @@ class BrowserRecorder:
             if s is not None:
                 if not s.finished.is_set() or s.state == "saving":
                     return False
-                if time.time() - s.ended < AUTO_REOPEN_SECS:
+                if time.time() - s.ended < s.reopen_secs:
                     return False
         if not self.nonstop(name) and self.low_disk() is not None:
             return False                 # the guard logged it; try again next check
+        now = time.monotonic()
+        if not self.nonstop(name) and self.overloaded(now):
+            return False
+        with self._lock:                 # one window at a time; the rest wait
+            if now < self._next_auto:    # for their next online check
+                return False
+            self._next_auto = now + AUTO_OPEN_GAP_SECS
         self.dismiss(name)
         started, skipped = self.start([name], auto=True)
         if started:
@@ -1377,6 +1457,24 @@ class BrowserRecorder:
             self._limit_noted.add(name)
             self.log(f"AUTO → Browser rec: {name} not opened — {skipped[0]}", "warn")
         return False
+
+    def overloaded(self, now=None) -> bool:
+        """Several rooms frozen at once: opening more would freeze more."""
+        n = sum(s.stalled(now) for s in self.active())
+        busy = n >= BUSY_STALLED
+        if busy and not self._busy_noted:
+            self.log(f"⚠ {n} browser recordings froze at once: this PC or the "
+                     "connection can't keep up. AUTO won't open more windows "
+                     "until they recover.", "warn")
+        self._busy_noted = busy
+        return busy
+
+    def reload_turn(self, now) -> bool:
+        """Frozen rooms take turns (called from the manager's loop only)."""
+        if now < self._next_reload:
+            return False
+        self._next_reload = now + RELOAD_GAP_SECS
+        return True
 
     def note_offline(self, name):
         """The model went offline: AUTO may open it again next time."""
@@ -1587,7 +1685,8 @@ class BrowserRecorder:
                 self._low_disk_stop()
             except Exception:
                 logger.exception("[browser rec] low-disk stop failed")
-            for s in self.active():
+            # Longest-waiting first, so every frozen room gets its reload turn.
+            for s in sorted(self.active(), key=lambda s: s.stall_next):
                 try:
                     s.tick()
                 except Exception:

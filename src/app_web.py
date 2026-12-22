@@ -223,7 +223,8 @@ class WebCore:
             low_disk=self.recorder.check_low_disk,
             nonstop=lambda name: f"chaturbate:{name.lower()}" in self.recorder.nonstop,
             on_window_stop=lambda name: self.after(
-                0, lambda: self._brec_window_stopped(name)))
+                0, lambda: self._brec_window_stopped(name)),
+            is_live=lambda name: recorder_mod.chaturbate_lookup(name)[1])
         # Player tiles watch browser recordings through the relay (/b/...).
         cb_relay.set_local_provider(self.brec.serve)
 

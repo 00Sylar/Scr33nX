@@ -580,7 +580,17 @@ nothing opens or reopens by itself.
 - **Diagnostics (INFO):** "hooks attached", the first 15 video responses per
   window (file, status, length), the first 10 hook/body failures, and a
   summary on finish (bytes, gaps, blocked, unreadable, non-200).
-- **End:** 60 s without new video, the window closed, Stop, or app exit →
+- **Frozen video** (`_stalled`): 30 s without new video → ask Chaturbate if the
+  room is live (`chaturbate_lookup`). Not live → the show ended. Live or
+  unknown → reload the page in the same window and go on in a new part. Rooms
+  reload one at a time (6 s apart, longest-waiting first), again every 60 s
+  while still frozen, and finish after 15 min without video.
+- **AUTO pacing:** AUTO opens one window every 10 s, and none (except Non-stop
+  models) while 3 or more rooms are frozen: that means the PC or connection
+  can't keep up. Measured 2026-12-22: ~35 windows put the CPU at 100% and the
+  memory into paging; live rooms froze, were closed as "show ended" and
+  reopened in bursts, which froze the rest.
+- **End:** the show ended (above), the window closed, Stop, or app exit →
   `ffmpeg -c copy -f mpegts` per piece (video + audio inputs mapped) →
   `<model>_CB_<YYYYmmdd_HHMMSS>[_partNNN].ts`, written as `….ts.partial`
   and renamed when complete (the pipeline only picks up `*.ts`). Needs a
