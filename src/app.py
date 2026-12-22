@@ -9,6 +9,7 @@ APP_VERSION = "3.0"
 GITHUB_REPO = "00Sylar/Scr33nX"   # owner/repo, used for the update check
 
 import os
+import re
 import sys
 import hmac
 import json
@@ -30,6 +31,7 @@ from urllib.parse import urlparse, parse_qs
 import audit
 import links as model_links
 import recorder
+import redirect
 import cb_guard
 import cb_relay
 import netproxy
@@ -261,6 +263,10 @@ class _ApiHandler(BaseHTTPRequestHandler):
             self._do_get()
 
     def do_POST(self):
+        # Waits for the other site's video, so it can't hold the lock.
+        if urlparse(self.path).path == "/record_on":
+            self._do_post()
+            return
         with self._serial:
             self._do_post()
 
@@ -309,11 +315,13 @@ class _ApiHandler(BaseHTTPRequestHandler):
             n2, s2 = model_links.split_key(k2)
             cfg2 = app.recorder.models.get(k2)
             st2 = self._STATUS_STR.get(cfg2.status, "offline") if cfg2 else None
-            aka.append({"name": n2, "site": s2, "status": st2,
+            brec2 = (app._browser_rec_state(n2) if s2 == "chaturbate"
+                     and hasattr(app, "_browser_rec_state") else None)
+            aka.append({"name": n2, "site": s2, "status": st2, "brec": brec2,
                         "in_recorder": k2 in app._rows,
                         "in_saved": f"saved:{k2}" in app._saved_data,
                         "rank": app._get_rank(n2, s2)})
-            if st2 == "recording" and linked_rec is None:
+            if "recording" in (st2, brec2) and linked_rec is None:
                 linked_rec = {"name": n2, "site": s2}
         self._json({
             "in_recorder": key in app._rows,
@@ -440,6 +448,8 @@ class _ApiHandler(BaseHTTPRequestHandler):
             self._handle_add()
         elif parsed.path == "/record":
             self._handle_record()
+        elif parsed.path == "/record_on":
+            self._handle_record_on()
         elif parsed.path == "/browser_record":
             self._handle_browser_record()
         elif parsed.path == "/remove":
@@ -549,6 +559,33 @@ class _ApiHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_run, daemon=True,
                          name=f"api-{action}-{name}").start()
         self._json({"ok": True})
+
+    def _handle_record_on(self):
+        """POST /record_on {name, site, to: {name, site}} — record the
+        same person on another site; if {name, site} is being recorded it's
+        stopped once the other one has video. Answers when it's done (up to ~2 min)."""
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            body = json.loads(self.rfile.read(length))
+        except Exception:
+            self._json({"ok": False, "error": "invalid JSON"}, 400)
+            return
+        pair = []
+        for d in (body, body.get("to") or {}):
+            name = str(d.get("name", "")).strip().lower()
+            site = str(d.get("site", "")).strip().lower()
+            if not re.fullmatch(r"[a-z0-9_.-]+", name) or site not in redirect.SITE_NICE:
+                self._json({"ok": False, "error": "bad name or site"}, 400)
+                return
+            pair.append((name, site))
+        if pair[0][1] == pair[1][1]:
+            self._json({"ok": False, "error": "pick a different site"}, 400)
+            return
+        res = redirect.record_on(self._app, *pair)
+        try:
+            self._json(res)
+        except OSError:
+            pass                        # popup was closed meanwhile
 
     def _handle_browser_record(self):
         """POST /browser_record {name, site, action: start|stop} — Browser

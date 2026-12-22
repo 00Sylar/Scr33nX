@@ -11,8 +11,21 @@ grouped by date / milestone.
 ## [Unreleased]
 
 ### Added
+- **Extension: record on another site.** On a model's page, the add-on popup
+  now has a button for each linked account in Saved Models, e.g. **⏺ Record on Stripchat**. If
+  you're already recording on the page's site it becomes **⇄ Move recording
+  to Stripchat**: the other recording starts first, and this one stops only
+  once video arrives there. If that fails, your recording carries on. AUTO
+  and Non-stop move along. Chaturbate records in a Browser recording
+  window. New API endpoint `POST /record_on`. Restart Scr33nX and reload the
+  extension to get it.
+- **Extension: Browser REC filter.** **Highlight** and **Hide thumbnails** have
+  a **● Browser REC** choice for models in a Browser recording window.
+  **● REC** now means normal recordings only.
+- **Extension warns about browser recordings on a linked account.** The popup's
+  "Already recording on…" note now also covers Browser recordings.
 - **Extension: hide thumbnails.** Under **Highlight thumbnails** in the add-on
-  popup there's now **Hide thumbnails**: pick any mix of **● REC**, **Online**,
+  popup there's now **Hide thumbnails**: pick any mix of **● REC**, **● Browser REC**, **Online**,
   **Saved**, **★5–★1** and **No rank**, and those models disappear from the
   browse pages. Pick **Saved** and all five stars to see only models you
   haven't saved or ranked. Models you haven't added to Scr33nX are never
@@ -100,8 +113,7 @@ grouped by date / milestone.
   toolbar icon shows **BREC** on the page of a model being browser-recorded
   (amber when paused, **BR…** while its window loads) and counts browser
   recordings in the global number; thumbnails get a glowing
-  **● BROWSER REC** badge (amber **❚❚ BROWSER REC** when paused), and the
-  **● REC** highlight filter includes them.
+  **● BROWSER REC** badge (amber **❚❚ BROWSER REC** when paused).
 - **Browser recording file size.** The 🎥 Browser recording settings card has
   a **File size** choice: follow **Max File Size** (as before), **never split**
   (one file per show), or split at its own size used only for browser

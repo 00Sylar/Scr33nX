@@ -156,6 +156,21 @@ async function postBrowserRecord(name, site, action) {
   return j;
 }
 
+// Record the same person on another site. The app answers once video arrives
+// there (or it gave up), and keeps going if the popup is closed meanwhile.
+async function postRecordOn(info, to) {
+  const r = await fetch(`${API}/record_on`, {
+    method:  'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body:    JSON.stringify({ name: info.name, site: info.site, to }),
+    signal:  AbortSignal.timeout(180000),
+  });
+  if (r.status === 404) return { ok: false, error: 'Restart Scr33nX to use this' };
+  const j = await r.json();
+  if (j.ok) pingBackground();
+  return j;
+}
+
 async function postRemove(name, site, target) {
   const r = await fetch(`${API}/remove`, {
     method:  'POST',
@@ -278,6 +293,63 @@ function browserRecHTML(info, appData, inRec, status) {
   </button>`;
 }
 
+// ── Record on another site ───────────────────────────────────────────────────
+// One button per linked account that's in Saved Models. State is kept outside
+// render(): the poll redraws the popup.
+let moving  = null;   // { name, site } being started on the other site
+let moveMsg = null;   // { ok, text } result of the last move
+const savedElsewhere = (info, appData) =>
+  (appData.aka || []).filter((a) => a.site !== info.site && a.in_saved);
+
+const isRecording = (status, brec) => status === 'recording' || BREC_LIVE.includes(brec);
+
+function otherSiteHTML(info, appData) {
+  if (moving) {
+    return `<button class="btn btn-ghost" disabled>…  Starting on ${SITE_NICE[moving.site]}</button>`;
+  }
+  const here = isRecording(appData.status, appData.brec);
+  return savedElsewhere(info, appData).map((a, i) => {
+    const live = isRecording(a.status, a.brec);
+    const txt  = live ? '⏹  Stop on' : here ? '⇄  Move recording to' : '⏺  Record on';
+    return `<button class="btn ${live ? 'btn-stop' : 'btn-other'}" data-other="${i}"
+      title="${a.name}">${txt} ${SITE_NICE[a.site] || a.site}</button>`;
+  }).join('');
+}
+
+function wireOtherSite(info, appData) {
+  const go = async (to) => {
+    moving = to;
+    moveMsg = null;
+    render(appData);
+    try {
+      const res = await postRecordOn(info, to);
+      moveMsg = { ok: !!res.ok, text: res.ok ? res.message : (res.error || 'Failed') };
+    } catch {
+      moveMsg = { ok: false, text: 'No answer from Scr33nX' };
+    }
+    moving = null;
+    render();
+  };
+  const aka = savedElsewhere(info, appData);
+  document.querySelectorAll('[data-other]').forEach((btn) => {
+    const a = aka[Number(btn.dataset.other)];
+    btn.addEventListener('click', async () => {
+      if (!isRecording(a.status, a.brec)) { go({ name: a.name, site: a.site }); return; }
+      btn.disabled = true;
+      btn.textContent = '…  Stopping';
+      try {
+        const res = BREC_LIVE.includes(a.brec)
+          ? await postBrowserRecord(a.name, a.site, 'stop')
+          : await postRecord(a.name, a.site, 'stop');
+        moveMsg = res.ok ? null : { ok: false, text: res.error || 'Failed' };
+      } catch {
+        moveMsg = { ok: false, text: 'Could not reach Scr33nX' };
+      }
+      scheduleResync(3000);
+    });
+  });
+}
+
 async function render(appData) {
   const root = document.getElementById('root');
 
@@ -321,6 +393,7 @@ async function render(appData) {
     ${appUp ? rankRowHTML((inSaved || inRec) ? curRank : 0, inSaved || inRec) : ''}
     ${recorderButtonHTML(inRec, curStatus, appUp)}
     ${appUp ? browserRecHTML(info, appData, inRec, curStatus) : ''}
+    ${appUp ? otherSiteHTML(info, appData) : ''}
     ${inRec ? `<label class="auto-row">
         <input type="checkbox" id="chk-auto" ${appData?.auto ? 'checked' : ''}>
         <span>Auto-Record when online</span>
@@ -344,6 +417,13 @@ async function render(appData) {
     .addEventListener('click', () => renderTokenForm(info));
 
   if (!appUp) return;
+
+  if (moveMsg) {
+    const fb = document.getElementById('fb');
+    fb.className = `feedback ${moveMsg.ok ? 'ok' : 'err'}`;
+    fb.textContent = moveMsg.text;
+  }
+  if (!moving) wireOtherSite(info, appData);
 
   // ── Rank stars ──────────────────────────────────────────────────────────────
   // Only wired when the model is on a list (Saved or Recorder); a disabled

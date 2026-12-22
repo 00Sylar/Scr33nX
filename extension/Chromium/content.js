@@ -116,13 +116,14 @@
       `Scr33nX: ${m.name} in Saved Models — ${rank ? `rank ${rank}/5` : 'unranked'}`];
   }
 
-  // Filter keys (highlight and hide): 'recording', 'online', 'saved', 'r5'..'r1'
+  // Filter keys (highlight and hide): 'recording' (normal), 'brec' (browser),
+  // 'online', 'saved', 'r5'..'r1'
   // (exact rank), 'r0' (no rank). A highlighted card stays bright when its model matches ANY selected key;
   // untracked models never match.
   function matches(m, key) {
     if (!m) return false;
-    if (key === 'recording') return m.status === 'recording' || !!m.linked_recording
-                                    || m.brec === 'rec' || m.brec === 'paused';
+    if (key === 'recording') return m.status === 'recording' || !!m.linked_recording;
+    if (key === 'brec')      return !!m.brec;   // window saving, paused or loading
     if (key === 'online')    return m.status === 'online' || m.status === 'recording';
     if (key === 'saved')     return !!m.in_saved;
     if (key[0] === 'r')      return (m.rank | 0) === Number(key.slice(1));

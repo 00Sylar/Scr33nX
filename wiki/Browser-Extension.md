@@ -42,6 +42,20 @@ the app's local API at `http://localhost:5200`.
   it; paste the token once and it's stored in the extension. Change it later
   via the small **⚙ API token…** link at the bottom of the popup.
 
+## Record on another site
+
+When a model streams on several sites, the popup on one site can record them
+on another. Each [[linked account|Features#linked-identities]] that's in Saved
+Models gets a button: **⏺ Record on Stripchat**, or **⇄ Move recording to
+Stripchat** while you're recording on the page's site. No linked account in
+Saved Models means no button.
+
+A move starts the other recording first and stops the current one only once
+video arrives, so nothing is lost. If the model isn't live there, or it fails,
+the current recording carries on. AUTO and Non-stop move along. Chaturbate
+opens a Browser recording window on the PC. It keeps going if you close the
+popup.
+
 ## Dynamic toolbar badge
 
 The extension icon carries a live badge, updated on every tab switch /
@@ -85,8 +99,8 @@ with 100 thumbnails costs the same as one status check.
 
 ## Highlight filter
 
-In the popup, under **Highlight thumbnails**, pick one or more of **● REC**,
-**Online**, **★5**, **★4**, **★3**, **★2**, **★1** or **No rank**. On the browse
+In the popup, under **Highlight thumbnails**, pick one or more of **● REC**
+(normal recordings), **● Browser REC**, **Online**, **★5**, **★4**, **★3**, **★2**, **★1** or **No rank**. On the browse
 pages, every thumbnail that matches none of your picks goes dark — still
 visible, and it lights back up while you hover it. Ranks match exactly (★3 =
 only 3‑star models); pick several to combine them. Untracked models never
@@ -95,7 +109,7 @@ immediately.
 
 ## Hide filter
 
-Under **Hide thumbnails** in the popup, pick any mix of **● REC**, **Online**,
+Under **Hide thumbnails** in the popup, pick any mix of **● REC**, **● Browser REC**, **Online**,
 **Saved**, **★5**–**★1** and **No rank**. Every matching model's thumbnail
 disappears from the browse pages. **Saved** plus all five stars leaves only
 models you haven't saved or ranked. **No rank** means models in your lists
