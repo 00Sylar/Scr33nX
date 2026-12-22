@@ -181,7 +181,7 @@
     .aka-st.offline, .aka-st.none { color: #56565c; }
     .aka-st.checking  { color: #ffc14d; }
 
-    /* add-on options (highlight filter + mini player) */
+    /* add-on options (highlight + hide filters, mini player) */
     .opts { border-top: 1px solid #1d1d20; padding: 10px 14px 12px; }
     .opt-title {
       display: flex; justify-content: space-between; align-items: center;
@@ -193,6 +193,7 @@
       cursor: pointer; text-transform: none; letter-spacing: 0;
     }
     .opt-title button:hover { color: #ff2b3d; }
+    .chips + .opt-title { margin-top: 10px; }
     .chips { display: flex; flex-wrap: wrap; gap: 4px; }
     .chip {
       font-size: 11px; padding: 3px 7px; border-radius: 3px; cursor: pointer;
@@ -239,6 +240,18 @@
       <label class="chip"><input type="checkbox" value="r2"><span class="st">★</span>2</label>
       <label class="chip"><input type="checkbox" value="r1"><span class="st">★</span>1</label>
       <label class="chip"><input type="checkbox" value="r0">No rank</label>
+    </div>
+    <div class="opt-title">Hide thumbnails <button id="hideClear">clear</button></div>
+    <div class="chips" id="hide">
+      <label class="chip"><input type="checkbox" value="recording">● REC</label>
+      <label class="chip"><input type="checkbox" value="online">Online</label>
+      <label class="chip"><input type="checkbox" value="saved">Saved</label>
+      <label class="chip"><input type="checkbox" value="r5"><span class="st">★</span>5</label>
+      <label class="chip"><input type="checkbox" value="r4"><span class="st">★</span>4</label>
+      <label class="chip"><input type="checkbox" value="r3"><span class="st">★</span>3</label>
+      <label class="chip"><input type="checkbox" value="r2"><span class="st">★</span>2</label>
+      <label class="chip"><input type="checkbox" value="r1"><span class="st">★</span>1</label>
+      <label class="chip" title="Models in your lists without a rank. Models you haven't added are never hidden."><input type="checkbox" value="r0">No rank</label>
     </div>
     <details class="mp">
       <summary>⚙ Mini player</summary>

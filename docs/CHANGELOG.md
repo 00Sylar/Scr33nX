@@ -11,6 +11,13 @@ grouped by date / milestone.
 ## [Unreleased]
 
 ### Added
+- **Extension: hide thumbnails.** Under **Highlight thumbnails** in the add-on
+  popup there's now **Hide thumbnails**: pick any mix of **● REC**, **Online**,
+  **Saved**, **★5–★1** and **No rank**, and those models disappear from the
+  browse pages. Pick **Saved** and all five stars to see only models you
+  haven't saved or ranked. Models you haven't added to Scr33nX are never
+  hidden, and everything comes back when Scr33nX is closed. Works together
+  with Highlight. Reload the extension to get it.
 - **Non-stop mode.** Each Recorder model has a **Non-stop** switch next to
   AUTO. A Non-stop model keeps recording through **Stop All Downloads**,
   **Clear Recorder** (it also stays in the list), **Stop Monitor / Scanner**

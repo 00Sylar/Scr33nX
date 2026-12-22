@@ -93,6 +93,16 @@ only 3‑star models); pick several to combine them. Untracked models never
 match. **clear** switches the filter off. The change applies to open tabs
 immediately.
 
+## Hide filter
+
+Under **Hide thumbnails** in the popup, pick any mix of **● REC**, **Online**,
+**Saved**, **★5**–**★1** and **No rank**. Every matching model's thumbnail
+disappears from the browse pages. **Saved** plus all five stars leaves only
+models you haven't saved or ranked. **No rank** means models in your lists
+without a rank: models you haven't added to Scr33nX are never hidden. Hidden
+thumbnails come back when you press **clear**, or when Scr33nX is closed. It
+can be combined with the highlight filter.
+
 ## Hover mini player
 
 Rest the mouse on the thumbnail of a model that is **online or recording in

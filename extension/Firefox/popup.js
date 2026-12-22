@@ -606,10 +606,10 @@ async function poll() {
   if (stateSig(appData) !== lastSig) render(appData);
 }
 
-// ── Add-on options (highlight filter + mini player) ──────────────────────────
+// ── Add-on options (highlight + hide filters, mini player) ──────────────────────────
 // Stored in extension storage; content scripts pick changes up live.
 // Keep defaults in sync with content.js OPT_DEFAULTS.
-const OPT_DEFAULTS = { highlight: [], mpEnabled: true, mpWidth: 360,
+const OPT_DEFAULTS = { highlight: [], hide: [], mpEnabled: true, mpWidth: 360,
                        mpDelay: 1000, mpMuted: true, mpQuality: 480,
                        mpAny: false };
 
@@ -620,21 +620,24 @@ async function initOptions() {
   const save = (k, v) => {
     try { browser.storage.local.set({ [k]: v }); } catch {}
   };
-  const hl = [...document.querySelectorAll('#hl input')];
-  // Chip look via a class, not :has() — Firefox only has :has() from 121.
-  const saveHl = () => {
-    hl.forEach((c) => c.parentElement.classList.toggle('on', c.checked));
-    save('highlight', hl.filter((c) => c.checked).map((c) => c.value));
-  };
-  for (const cb of hl) {
-    cb.checked = (o.highlight || []).includes(cb.value);
-    cb.parentElement.classList.toggle('on', cb.checked);
-    cb.addEventListener('change', saveHl);
+  for (const [key, boxId, clearId] of [['highlight', 'hl', 'hlClear'],
+                                       ['hide', 'hide', 'hideClear']]) {
+    const chips = [...document.querySelectorAll(`#${boxId} input`)];
+    // Chip look via a class, not :has() — Firefox only has :has() from 121.
+    const saveChips = () => {
+      chips.forEach((c) => c.parentElement.classList.toggle('on', c.checked));
+      save(key, chips.filter((c) => c.checked).map((c) => c.value));
+    };
+    for (const cb of chips) {
+      cb.checked = (o[key] || []).includes(cb.value);
+      cb.parentElement.classList.toggle('on', cb.checked);
+      cb.addEventListener('change', saveChips);
+    }
+    document.getElementById(clearId).addEventListener('click', () => {
+      chips.forEach((c) => { c.checked = false; });
+      saveChips();
+    });
   }
-  document.getElementById('hlClear').addEventListener('click', () => {
-    hl.forEach((c) => { c.checked = false; });
-    saveHl();
-  });
   for (const id of ['mpEnabled', 'mpAny', 'mpMuted']) {
     const el = document.getElementById(id);
     el.checked = !!o[id];

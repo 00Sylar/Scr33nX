@@ -1,8 +1,8 @@
 // Scr33nX listing badges — overlays a small status badge on model thumbnails
 // so you can see who is recording / tracked without opening the tab.
 // Data comes from the background worker (single cached /models call).
-// Also: the highlight filter (dims thumbnails that don't match) and the hover
-// mini player, both configured from the popup via extension storage.
+// Also: the highlight filter (dims thumbnails that don't match), the hide
+// filter (removes the ones that do) and the hover mini player, all configured from the popup via extension storage.
 (() => {
   const host = location.hostname.replace('www.', '');
   let site = null;
@@ -19,7 +19,7 @@
   let known = null;
 
   // Popup options — keep defaults in sync with popup.js OPT_DEFAULTS.
-  const OPT_DEFAULTS = { highlight: [], mpEnabled: true, mpWidth: 360,
+  const OPT_DEFAULTS = { highlight: [], hide: [], mpEnabled: true, mpWidth: 360,
                          mpDelay: 1000, mpMuted: true, mpQuality: 480,
                          mpAny: false };
   const opts = Object.assign({}, OPT_DEFAULTS);
@@ -56,6 +56,9 @@
     /* Highlight filter: non-matching thumbnails stay visible but go dark. */
     a.scr33nx-dim { filter: brightness(.3) saturate(.4); transition: filter .2s; }
     a.scr33nx-dim:hover { filter: none; }
+    /* Hide filter. An attribute, not a class: the sites' own scripts rewrite
+       class names on their cards. */
+    [data-scr33nx-hide] { display: none !important; }
     .scr33nx-mini {
       position: fixed; z-index: 2147483647; border: 2px solid #ff2b3d;
       border-radius: 6px; background: #000; box-shadow: 0 6px 24px rgba(0,0,0,.7);
@@ -113,30 +116,63 @@
       `Scr33nX: ${m.name} in Saved Models — ${rank ? `rank ${rank}/5` : 'unranked'}`];
   }
 
-  // Highlight keys: 'recording', 'online', 'r5'..'r1' (exact rank), 'r0' (no
-  // rank). A card stays bright when its model matches ANY selected key;
+  // Filter keys (highlight and hide): 'recording', 'online', 'saved', 'r5'..'r1'
+  // (exact rank), 'r0' (no rank). A highlighted card stays bright when its model matches ANY selected key;
   // untracked models never match.
   function matches(m, key) {
     if (!m) return false;
     if (key === 'recording') return m.status === 'recording' || !!m.linked_recording
                                     || m.brec === 'rec' || m.brec === 'paused';
     if (key === 'online')    return m.status === 'online' || m.status === 'recording';
+    if (key === 'saved')     return !!m.in_saved;
     if (key[0] === 'r')      return (m.rank | 0) === Number(key.slice(1));
     return false;
   }
 
   const isCard = (a) => !!a.querySelector('img, video, picture');
 
+  // The whole listing tile around a card link (picture, name, tags…): the
+  // biggest ancestor that holds no other model's card. When there's no other
+  // card nearby to measure against, the closest list item.
+  function tileOf(a, name) {
+    let el = a;
+    for (let i = 0; i < 8; i++) {
+      const p = el.parentElement;
+      if (!p || p === document.body) break;
+      for (const o of p.querySelectorAll('a[href]')) {
+        const n = nameFromHref(o.getAttribute('href'));
+        if (n && n !== name && isCard(o)) return el;
+      }
+      el = p;
+    }
+    return a.closest('li, article') || a;
+  }
+
+  // Hide exactly these tiles; show again any that no longer match.
+  function setHidden(tiles) {
+    document.querySelectorAll('[data-scr33nx-hide]').forEach((el) => {
+      if (!tiles.has(el)) el.removeAttribute('data-scr33nx-hide');
+    });
+    tiles.forEach((el) => el.setAttribute('data-scr33nx-hide', ''));
+  }
+
   function sweep() {
     if (!known) {
+      setHidden(new Set());
       document.querySelectorAll('a.scr33nx-dim')
         .forEach((a) => a.classList.remove('scr33nx-dim'));
       return;
     }
     const hl = Array.isArray(opts.highlight) ? opts.highlight : [];
+    const hide = Array.isArray(opts.hide) ? opts.hide : [];
+    const pageModel = nameFromHref(location.href);   // never hide the open room
+    const hidden = new Set();
     for (const a of document.querySelectorAll('a[href]')) {
       const name = nameFromHref(a.getAttribute('href'));
       const m = name ? known.get(name) : null;
+      if (m && name !== pageModel && hide.some((k) => matches(m, k)) && isCard(a)) {
+        hidden.add(tileOf(a, name));
+      }
       const dim = hl.length > 0 && !!name && !hl.some((k) => matches(m, k)) && isCard(a);
       a.classList.toggle('scr33nx-dim', dim);
       let badge = a.querySelector(':scope > .scr33nx-badge');
@@ -161,6 +197,7 @@
       badge.title = title;   // pointer-events:none — shown via the card hover
       a.title = title;
     }
+    setHidden(hidden);
   }
 
   async function refresh() {
